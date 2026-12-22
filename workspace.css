@@ -1,0 +1,1726 @@
+/* ==========================================================================
+   COGNISPHERE AI — MODERN WORKSPACE DESIGN SYSTEM (v2)
+   Layered cleanly over ai/cognisphere-pill.css with zero breaking changes.
+   ========================================================================== */
+
+:root {
+  --cs-bg: #0f131a;
+  --cs-bg-elev: #151a23;
+  --cs-sidebar: #090c11;
+  --cs-surface: #171c25;
+  --cs-surface-2: #1c222e;
+  --cs-surface-hover: #212836;
+  --cs-border: rgba(255, 255, 255, 0.08);
+  --cs-border-strong: rgba(0, 230, 118, 0.36);
+  --cs-ink: #eef2f6;
+  --cs-muted: #8b95a7;
+  --cs-dim: #647084;
+  --cs-accent: #00e676;
+  --cs-accent-soft: rgba(0, 230, 118, 0.12);
+  --cs-cyan: #38bdf8;
+  --cs-amber: #f5b942;
+  --cs-danger: #f87171;
+  --cs-danger-soft: rgba(248, 113, 113, 0.14);
+  --cs-sidebar-w: 276px;
+  --cs-artifact-w: 440px;
+  --cs-radius-sm: 8px;
+  --cs-radius-md: 12px;
+  --cs-radius-lg: 18px;
+  --cs-font-scale: 1;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--cs-bg);
+  color: var(--cs-ink);
+  font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Reduced Motion Accessibility */
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+body.cs-reduce-motion *,
+body.cs-reduce-motion *::before,
+body.cs-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+body.cs-compact .cogni-msg.bot .cogni-msg-bubble {
+  font-size: calc(13.8px * var(--cs-font-scale)) !important;
+  line-height: 1.56 !important;
+}
+
+/* Subtle Focus Rings */
+.cs-sidebar button:focus-visible,
+.cs-sidebar input:focus-visible,
+.cs-modal button:focus-visible,
+.cs-modal input:focus-visible,
+.cs-modal textarea:focus-visible,
+.cs-artifact-panel button:focus-visible,
+.cs-starter-card:focus-visible,
+.cs-cat-pill:focus-visible {
+  outline: 2px solid rgba(0, 230, 118, 0.7) !important;
+  outline-offset: 1px;
+}
+
+body.cogni-chatgpt-app #vfx-bg-canvas {
+  opacity: 0.12 !important;
+  pointer-events: none !important;
+}
+
+body.cogni-chatgpt-app:not(.cogni-has-external-tab),
+body.cogni-chatgpt-app:not(.cogni-has-external-tab).cogni-split-mode {
+  margin-right: 0 !important;
+  padding-right: 0 !important;
+  width: 100vw !important;
+  max-width: 100vw !important;
+  overflow: hidden !important;
+}
+
+body.cogni-chatgpt-app:not(.cogni-has-external-tab) .cogni-split-resize-divider {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+/* ==========================================================================
+   LEFT SIDEBAR
+   ========================================================================== */
+.cs-sidebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: var(--cs-sidebar-w);
+  max-width: var(--cs-sidebar-w);
+  overflow: hidden !important;
+  background: var(--cs-sidebar);
+  border-right: 1px solid var(--cs-border);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px 10px;
+  gap: 8px;
+  z-index: 1000005;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.cs-sidebar-collapsed .cs-sidebar {
+  transform: translateX(-100%);
+  pointer-events: none;
+}
+
+.cs-sidebar-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(2px);
+  z-index: 1000004;
+}
+
+.cs-sidebar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 4px;
+}
+
+.cs-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.cs-brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #141a24;
+  border: 1px solid rgba(0, 230, 118, 0.35);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.cs-brand-mark img {
+  width: 19px;
+  height: 19px;
+  display: block;
+}
+
+.cs-brand-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.cs-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--cs-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cs-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.cs-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.cs-icon-btn svg,
+.cs-nav-btn svg,
+.cs-new-chat-btn svg,
+.cs-composer-aux-btn svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.cs-new-chat-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--cs-radius-md);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(0, 230, 118, 0.1);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.cs-new-chat-btn:hover {
+  border-color: var(--cs-border-strong);
+  background: rgba(0, 230, 118, 0.16);
+}
+
+/* Search Conversations Bar */
+.cs-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.cs-search-wrap svg {
+  position: absolute;
+  left: 10px;
+  width: 14px;
+  height: 14px;
+  stroke: var(--cs-dim);
+  fill: none;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.cs-search-input {
+  width: 100%;
+  padding: 7px 26px 7px 30px;
+  border-radius: 9px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--cs-ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.cs-search-input::placeholder {
+  color: var(--cs-dim);
+}
+
+.cs-search-input:focus {
+  border-color: rgba(0, 230, 118, 0.35);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.cs-search-clear {
+  position: absolute;
+  right: 6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--cs-muted);
+  font-size: 11px;
+  display: none;
+  place-items: center;
+  cursor: pointer;
+}
+
+.cs-search-clear.show {
+  display: grid;
+}
+
+/* Nav Links — explicitly override cognisphere-pill.css global `body.cogni-split-mode nav` width rule */
+body.cogni-chatgpt-app .cs-sidebar nav.cs-nav-group,
+.cs-nav-group {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  position: static !important;
+  background: transparent !important;
+  border: none !important;
+  backdrop-filter: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 1px !important;
+}
+
+.cs-nav-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #b8c2d3;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.cs-nav-btn-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.cs-nav-badge {
+  font-family: 'DM Mono', monospace;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--cs-muted);
+  flex-shrink: 0;
+}
+
+.cs-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.cs-nav-btn.active {
+  background: rgba(0, 230, 118, 0.1);
+  color: #e2ffe9;
+}
+
+/* Project Filter Banner */
+.cs-project-filter-bar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 11.5px;
+  color: #bae6fd;
+}
+
+.cs-project-filter-bar.show {
+  display: flex;
+}
+
+.cs-project-filter-bar button {
+  background: transparent;
+  border: none;
+  color: #bae6fd;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 3px;
+}
+
+/* Scrollable Time-Grouped History List */
+.cs-history-scroll {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
+  scrollbar-width: none;
+}
+
+.cs-history-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.cs-group-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--cs-dim);
+  padding: 10px 9px 3px;
+}
+
+.cs-recent-empty {
+  font-size: 12.2px;
+  color: var(--cs-dim);
+  padding: 12px 9px;
+  line-height: 1.45;
+}
+
+.cs-recent-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: #c5cedd;
+  font-size: 12.8px;
+  transition: background 0.12s ease, color 0.12s ease;
+  min-width: 0;
+  position: relative;
+}
+
+.cs-recent-item:hover,
+.cs-recent-item.active {
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+}
+
+.cs-recent-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cs-pin-dot {
+  color: var(--cs-amber);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.cs-recent-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.cs-recent-actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.cs-recent-item:hover .cs-recent-actions,
+.cs-recent-item:focus-within .cs-recent-actions {
+  display: flex;
+}
+
+.cs-recent-act {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: #8b95a7;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.cs-recent-act:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.cs-recent-act.pinned {
+  color: var(--cs-amber);
+}
+
+.cs-recent-act.danger:hover {
+  background: var(--cs-danger-soft);
+  color: var(--cs-danger);
+}
+
+/* Sidebar Footer */
+.cs-sidebar-footer {
+  border-top: 1px solid var(--cs-border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cs-footer-links {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.cs-footer-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--cs-muted);
+  font-family: inherit;
+  font-size: 11.8px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.cs-footer-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+}
+
+.cs-health-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--cs-border);
+  font-family: 'DM Mono', monospace;
+  font-size: 10.8px;
+  color: var(--cs-muted);
+}
+
+.cs-health-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cs-amber);
+  flex-shrink: 0;
+}
+
+.cs-health-badge.online .cs-health-dot {
+  background: var(--cs-accent);
+  box-shadow: 0 0 8px rgba(0, 230, 118, 0.7);
+}
+
+.cs-health-badge.offline .cs-health-dot {
+  background: var(--cs-danger);
+}
+
+.cs-user-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px 5px;
+}
+
+.cs-user-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #1b2838, #123c31);
+  border: 1px solid rgba(0, 230, 118, 0.35);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2ffe9;
+  flex-shrink: 0;
+}
+
+.cs-user-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.cs-user-name {
+  font-size: 12.8px;
+  font-weight: 600;
+  color: var(--cs-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-user-sub {
+  font-size: 10.8px;
+  color: var(--cs-dim);
+}
+
+.cs-sidebar-open-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cfd7e6;
+  display: none;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+.cs-sidebar-open-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #ffffff;
+}
+
+body.cs-sidebar-collapsed .cs-sidebar-open-btn {
+  display: grid;
+}
+
+/* ==========================================================================
+   MAIN CHAT WORKSPACE (Permanent, unclosable app shell)
+   ========================================================================== */
+body.cogni-chatgpt-app .ask-cognisphere-pill-btn {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+body.cogni-chatgpt-app:not(.cogni-has-external-tab) .ask-cognisphere-dropdown,
+body.cogni-chatgpt-app:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.open,
+body.cogni-chatgpt-app:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.minimized {
+  position: fixed !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  left: var(--cs-sidebar-w) !important;
+  right: 0 !important;
+  width: calc(100vw - var(--cs-sidebar-w)) !important;
+  max-width: calc(100vw - var(--cs-sidebar-w)) !important;
+  min-width: 0 !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  border-radius: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 12px 14px 14px !important;
+  gap: 10px !important;
+  overflow: hidden !important;
+  transform: none !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-between !important;
+  background:
+    radial-gradient(ellipse 92% 62% at 50% 24%, rgba(36, 56, 98, 0.48) 0%, rgba(22, 34, 62, 0.28) 42%, #0f1014 76%) !important;
+  transition: left 0.22s cubic-bezier(0.22, 1, 0.36, 1), right 0.22s cubic-bezier(0.22, 1, 0.36, 1), width 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+body.cogni-chatgpt-app.cs-sidebar-collapsed:not(.cogni-has-external-tab) .ask-cognisphere-dropdown,
+body.cogni-chatgpt-app.cs-sidebar-collapsed:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.open {
+  left: 0 !important;
+  width: 100vw !important;
+  max-width: 100vw !important;
+}
+
+/* Make room when Split Artifact Workspace is open */
+body.cogni-chatgpt-app.cs-artifact-open:not(.cogni-has-external-tab) .ask-cognisphere-dropdown,
+body.cogni-chatgpt-app.cs-artifact-open:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.open {
+  right: var(--cs-artifact-w) !important;
+  width: calc(100vw - var(--cs-sidebar-w) - var(--cs-artifact-w)) !important;
+  max-width: calc(100vw - var(--cs-sidebar-w) - var(--cs-artifact-w)) !important;
+}
+
+body.cogni-chatgpt-app.cs-sidebar-collapsed.cs-artifact-open:not(.cogni-has-external-tab) .ask-cognisphere-dropdown,
+body.cogni-chatgpt-app.cs-sidebar-collapsed.cs-artifact-open:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.open {
+  left: 0 !important;
+  right: var(--cs-artifact-w) !important;
+  width: calc(100vw - var(--cs-artifact-w)) !important;
+  max-width: calc(100vw - var(--cs-artifact-w)) !important;
+}
+
+/* Transparent Header — exact Ramportfolio side-panel layout:
+   normal flex sibling + 10px container gap keeps scrolled content cleanly separated below header */
+body.cogni-chatgpt-app .cogni-ai-header {
+  position: relative !important;
+  top: auto !important;
+  left: auto !important;
+  right: auto !important;
+  z-index: 10 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: auto !important;
+  min-height: 36px !important;
+  padding: 2px 6px 4px !important;
+  border-bottom: none !important;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  flex-shrink: 0 !important;
+}
+
+body.cogni-chatgpt-app .cogni-ai-title {
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  gap: 9px !important;
+  min-width: 0;
+}
+
+body.cogni-chatgpt-app .cogni-ai-title .cogni-ai-title-icon-wrap {
+  width: 24px !important;
+  height: 24px !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+body.cogni-chatgpt-app .cogni-ai-title img {
+  width: 21px !important;
+  height: 21px !important;
+}
+
+/* Active Project tag in header */
+.cs-header-project-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+  white-space: nowrap;
+  display: none;
+}
+
+.cs-header-project-pill.show {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cs-header-ws-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.035);
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.cs-header-ws-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+/* Lock close/minimize & remove all portfolio-only tabs, mentions, and shortcuts */
+body.cogni-chatgpt-app #cogniAiCloseBtn,
+body.cogni-chatgpt-app #cogniAiMinimizeBtn,
+body.cogni-chatgpt-app #cogniDragHandle,
+body.cogni-chatgpt-app .cogni-context-tab-pill,
+body.cogni-chatgpt-app .cogni-sharing-bar,
+body.cogni-chatgpt-app #cogniAiPrompts,
+body.cogni-chatgpt-app .cogni-pages-popover,
+body.cogni-chatgpt-app #cogniBrowserAllList,
+body.cogni-chatgpt-app #cogniRefreshAllTabsBtn,
+body.cogni-chatgpt-app #cogniSlashPopup,
+body.cogni-chatgpt-app #cogniMentionPopup,
+body.cogni-chatgpt-app .cogni-menu-item[data-chat-action="refresh-tab"],
+body.cogni-chatgpt-app .cogni-menu-item[data-chat-action="switch-tab"],
+body.cogni-chatgpt-app .cogni-menu-divider {
+  display: none !important;
+}
+
+/* ==========================================================================
+   WELCOME SCREEN & CATEGORIZED STARTER PROMPTS
+   ========================================================================== */
+body.cogni-chatgpt-app .cogni-welcome-hero {
+  width: 100% !important;
+  max-width: 820px !important;
+  margin: 0 auto !important;
+  padding: clamp(14px, 4vh, 42px) 22px 16px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: safe center !important;
+  text-align: center !important;
+  gap: 10px !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  scrollbar-width: none;
+}
+
+body.cogni-chatgpt-app .cogni-welcome-hero::-webkit-scrollbar {
+  display: none;
+}
+
+body.cogni-chatgpt-app .cogni-welcome-hero.hidden {
+  display: none !important;
+}
+
+body.cogni-chatgpt-app .cogni-welcome-star {
+  position: relative !important;
+  flex-shrink: 0 !important;
+  width: 64px !important;
+  height: 64px !important;
+  min-width: 64px !important;
+  min-height: 64px !important;
+  aspect-ratio: 1 / 1 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  display: grid !important;
+  place-items: center !important;
+  margin-bottom: 4px !important;
+  overflow: visible !important;
+}
+
+/* Removed clipped ::before glow so no horizontal seam cuts beneath the header;
+   the continuous atmospheric glow now lives solely on .ask-cognisphere-dropdown */
+body.cogni-chatgpt-app .cogni-welcome-star::before {
+  display: none !important;
+  content: none !important;
+}
+
+body.cogni-chatgpt-app .cogni-welcome-star img {
+  position: relative !important;
+  z-index: 1 !important;
+  width: 50px !important;
+  height: 50px !important;
+  object-fit: contain !important;
+  filter: drop-shadow(0 0 8px rgba(0, 230, 118, 0.24)) !important;
+}
+
+body.cogni-chatgpt-app .cogni-welcome-title {
+  font-family: 'Instrument Serif', Georgia, serif !important;
+  font-size: clamp(2rem, 3.8vw, 2.75rem) !important;
+  font-weight: 400 !important;
+  letter-spacing: -0.02em !important;
+  color: #f8fafc !important;
+  line-height: 1.08 !important;
+}
+
+body.cogni-chatgpt-app .cogni-welcome-sub {
+  display: block !important;
+  font-size: 14px !important;
+  color: var(--cs-muted) !important;
+  max-width: 620px !important;
+}
+
+.cs-cat-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+  max-width: 790px;
+}
+
+.cs-cat-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--cs-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.cs-cat-pill:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+}
+
+.cs-cat-pill.active {
+  background: var(--cs-accent-soft);
+  border-color: rgba(0, 230, 118, 0.4);
+  color: #bbf7d0;
+}
+
+.cs-starter-grid {
+  width: 100%;
+  max-width: 700px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.cs-starter-card {
+  text-align: left;
+  padding: 13px 15px;
+  border-radius: 13px;
+  border: 1px solid var(--cs-border);
+  background: var(--cs-surface);
+  color: var(--cs-ink);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.cs-starter-card:hover {
+  border-color: rgba(0, 230, 118, 0.36);
+  background: var(--cs-surface-hover);
+}
+
+.cs-starter-title {
+  font-size: 13.4px;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.cs-starter-desc {
+  font-size: 12.1px;
+  color: var(--cs-muted);
+  line-height: 1.42;
+}
+
+/* ==========================================================================
+   CENTERED CONVERSATION STREAM & CODE/MATH ENHANCEMENTS
+   ========================================================================== */
+body.cogni-chatgpt-app .cogni-ai-chat-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  overflow-y: auto !important;
+  padding: 6px clamp(10px, 3vw, 24px) 16px !important;
+  align-items: stretch !important;
+  position: relative !important;
+  z-index: 1 !important;
+}
+
+body.cogni-chatgpt-app .cogni-ai-chat-body>* {
+  width: 100%;
+  max-width: 780px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+body.cogni-chatgpt-app .cogni-msg.bot .cogni-msg-bubble {
+  font-size: calc(14.8px * var(--cs-font-scale)) !important;
+  line-height: 1.66 !important;
+  color: #e6ebf2 !important;
+}
+
+body.cogni-chatgpt-app .cogni-msg.user .cogni-msg-bubble {
+  font-size: calc(14.4px * var(--cs-font-scale)) !important;
+  line-height: 1.55 !important;
+  padding: 10px 15px !important;
+  border-radius: 18px !important;
+  max-width: min(82%, 620px) !important;
+  background: #1f2633 !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+}
+
+/* Extra quick toolbar injected onto code cards */
+.cs-code-ws-btn {
+  margin-left: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  background: rgba(56, 189, 248, 0.09);
+  color: #bae6fd;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.cs-code-ws-btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+}
+
+/* ==========================================================================
+   COMPOSER ENHANCEMENTS (Voice, Stop, Multiline Toggle, Drag/Paste)
+   ========================================================================== */
+body.cogni-chatgpt-app .cogni-side-dock {
+  position: relative !important;
+  width: 100% !important;
+  max-width: 780px !important;
+  margin: 0 auto !important;
+  padding: 6px 16px 12px !important;
+  flex-shrink: 0;
+}
+
+body.cogni-chatgpt-app .cogni-composer-shell {
+  border-radius: 20px !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  background: var(--cs-surface) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.34) !important;
+  padding: 6px 8px !important;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+body.cogni-chatgpt-app .cogni-composer-shell:focus-within {
+  border-color: rgba(0, 230, 118, 0.42) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4), 0 0 0 3px rgba(0, 230, 118, 0.08) !important;
+}
+
+body.cogni-chatgpt-app .ask-cognisphere-input-row.chrome-composer {
+  min-height: 44px !important;
+  padding: 2px 4px !important;
+  gap: 6px;
+  align-items: center;
+}
+
+body.cogni-chatgpt-app .ask-cognisphere-input {
+  font-size: 14.5px !important;
+  color: #f8fafc !important;
+}
+
+.cs-multiline-textarea {
+  display: none;
+  width: 100%;
+  min-height: 62px;
+  max-height: 180px;
+  padding: 8px 10px 4px;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: vertical;
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+body.cs-multiline-mode .cs-multiline-textarea {
+  display: block;
+}
+
+body.cs-multiline-mode #askCognispherePillInput {
+  display: none !important;
+}
+
+.cs-composer-aux-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--cs-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.cs-composer-aux-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.cs-composer-aux-btn.recording {
+  background: rgba(248, 113, 113, 0.18);
+  color: var(--cs-danger);
+  animation: csPulseRec 1.1s infinite ease-in-out;
+}
+
+@keyframes csPulseRec {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.cs-stop-gen-btn {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.14);
+  color: #fecaca;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cs-stop-gen-btn.show {
+  display: inline-flex;
+}
+
+.cs-stop-square {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: #fecaca;
+}
+
+.cs-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 0 6px;
+}
+
+.cs-composer-note {
+  font-size: 11.2px;
+  color: var(--cs-dim);
+  user-select: none;
+}
+
+.cs-composer-hints {
+  font-family: 'DM Mono', monospace;
+  font-size: 10.5px;
+  color: #556072;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   TOAST FIX (always compact pill at top-center, NEVER stretched)
+   ========================================================================== */
+body.cogni-chatgpt-app .cogni-toast {
+  position: fixed !important;
+  left: 50% !important;
+  right: auto !important;
+  top: 68px !important;
+  bottom: auto !important;
+  width: auto !important;
+  height: auto !important;
+  max-width: calc(100vw - 32px) !important;
+  white-space: nowrap !important;
+  padding: 7px 14px !important;
+  border-radius: 999px !important;
+  transform: translateX(-50%) translateY(-6px) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important;
+  z-index: 1000020 !important;
+}
+
+body.cogni-chatgpt-app .cogni-toast.show {
+  opacity: 1 !important;
+  transform: translateX(-50%) translateY(0) !important;
+}
+
+/* Native Drawers & Popovers */
+body.cogni-chatgpt-app .cogni-history-drawer,
+body.cogni-chatgpt-app .cogni-memory-drawer {
+  left: 50% !important;
+  right: auto !important;
+  transform: translateX(-50%) !important;
+  width: min(680px, calc(100% - 28px)) !important;
+  top: 70px !important;
+  bottom: 20px !important;
+  border-radius: 16px !important;
+}
+
+body.cogni-chatgpt-app .cogni-ai-menu-popover {
+  top: 56px !important;
+  right: 18px !important;
+}
+
+body.cogni-chatgpt-app .cogni-bottom-agent-card {
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+}
+
+/* ==========================================================================
+   DRAG & DROP FILE OVERLAY
+   ========================================================================== */
+.cs-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000040;
+  background: rgba(9, 12, 17, 0.84);
+  backdrop-filter: blur(6px);
+  display: none;
+  place-items: center;
+  padding: 24px;
+}
+
+.cs-drop-overlay.active {
+  display: grid;
+}
+
+.cs-drop-box {
+  width: min(460px, 92vw);
+  padding: 40px 28px;
+  border-radius: 22px;
+  border: 2px dashed rgba(0, 230, 118, 0.6);
+  background: rgba(23, 28, 37, 0.9);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-drop-box h3 {
+  font-size: 18px;
+  color: #ffffff;
+}
+
+.cs-drop-box p {
+  font-size: 13px;
+  color: var(--cs-muted);
+}
+
+/* ==========================================================================
+   SPLIT ARTIFACT & FILE PREVIEW WORKSPACE (Right Secondary Pane)
+   ========================================================================== */
+.cs-artifact-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--cs-artifact-w);
+  background: #0c1017;
+  border-left: 1px solid var(--cs-border);
+  z-index: 1000006;
+  display: none;
+  flex-direction: column;
+}
+
+body.cs-artifact-open .cs-artifact-panel {
+  display: flex;
+}
+
+.cs-artifact-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+.cs-artifact-head {
+  height: 56px;
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid var(--cs-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cs-artifact-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cs-artifact-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cs-artifact-lang {
+  font-family: 'DM Mono', monospace;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.cs-artifact-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cs-sm-btn {
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: #d8e0ec;
+  font-family: inherit;
+  font-size: 11.8px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cs-sm-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.cs-sm-btn.primary {
+  border-color: rgba(0, 230, 118, 0.42);
+  background: rgba(0, 230, 118, 0.12);
+  color: #bbf7d0;
+}
+
+.cs-sm-btn.danger:hover {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: var(--cs-danger-soft);
+  color: #fecaca;
+}
+
+.cs-artifact-body {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  gap: 10px;
+}
+
+.cs-artifact-editor {
+  flex: 1;
+  width: 100%;
+  min-height: 240px;
+  border-radius: 10px;
+  border: 1px solid var(--cs-border);
+  background: #080b10;
+  color: #e2e8f0;
+  font-family: 'DM Mono', monospace;
+  font-size: 12.6px;
+  line-height: 1.55;
+  padding: 12px;
+  resize: none;
+  outline: none;
+}
+
+.cs-artifact-editor:focus {
+  border-color: rgba(0, 230, 118, 0.35);
+}
+
+.cs-artifact-preview-img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--cs-border);
+  margin: auto;
+  display: block;
+}
+
+.cs-artifact-preview-pdf {
+  width: 100%;
+  flex: 1;
+  min-height: 400px;
+  border: 1px solid var(--cs-border);
+  border-radius: 10px;
+  background: #111;
+}
+
+.cs-artifact-note {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(245, 185, 66, 0.08);
+  border: 1px solid rgba(245, 185, 66, 0.28);
+  font-size: 12.2px;
+  color: #fde68a;
+  line-height: 1.45;
+}
+
+/* ==========================================================================
+   MODALS (Projects, Library, Explore Tools, Settings, Help & Feedback)
+   ========================================================================== */
+.cs-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000030;
+  background: rgba(5, 8, 12, 0.72);
+  backdrop-filter: blur(5px);
+  display: none;
+  place-items: center;
+  padding: 18px;
+}
+
+.cs-modal-backdrop.open {
+  display: grid;
+}
+
+.cs-modal {
+  width: min(680px, 100%);
+  max-height: min(84vh, 720px);
+  background: #121720;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cs-modal-head {
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--cs-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cs-modal-head h2 {
+  font-size: 16px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.cs-modal-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cs-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.cs-input,
+.cs-textarea,
+.cs-select {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--cs-border);
+  background: #0b0f16;
+  color: var(--cs-ink);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.cs-input:focus,
+.cs-textarea:focus,
+.cs-select:focus {
+  border-color: rgba(0, 230, 118, 0.42);
+}
+
+.cs-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cs-item-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.025);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cs-item-card h4 {
+  font-size: 13.8px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.cs-item-card p {
+  font-size: 12.2px;
+  color: var(--cs-muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.cs-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cs-tool-card {
+  text-align: left;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--cs-ink);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.cs-tool-card:hover {
+  border-color: rgba(0, 230, 118, 0.36);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.cs-tool-card strong {
+  font-size: 13.5px;
+  color: #ffffff;
+}
+
+.cs-tool-card span {
+  font-size: 12px;
+  color: var(--cs-muted);
+  line-height: 1.4;
+}
+
+.cs-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.cs-setting-row:last-child {
+  border-bottom: none;
+}
+
+.cs-setting-info strong {
+  display: block;
+  font-size: 13.2px;
+  color: #eef2f6;
+}
+
+.cs-setting-info span {
+  font-size: 12px;
+  color: var(--cs-muted);
+}
+
+.cs-probe-pre {
+  padding: 12px;
+  border-radius: 10px;
+  background: #080b10;
+  border: 1px solid var(--cs-border);
+  font-family: 'DM Mono', monospace;
+  font-size: 11.6px;
+  color: #cbd5e1;
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}
+
+/* ==========================================================================
+   RESPONSIVE DESIGN (Tablet & Mobile)
+   ========================================================================== */
+@media (max-width: 1120px) {
+  body.cs-artifact-open .cs-artifact-panel {
+    width: min(440px, 100vw);
+    box-shadow: -20px 0 50px rgba(0, 0, 0, 0.65);
+  }
+
+  body.cogni-chatgpt-app.cs-artifact-open:not(.cogni-has-external-tab) .ask-cognisphere-dropdown {
+    right: 0 !important;
+    width: calc(100vw - var(--cs-sidebar-w)) !important;
+    max-width: calc(100vw - var(--cs-sidebar-w)) !important;
+  }
+}
+
+@media (max-width: 860px) {
+  .cs-sidebar {
+    width: min(300px, 86vw);
+    max-width: 86vw;
+    transform: translateX(-100%);
+    box-shadow: 20px 0 60px rgba(0, 0, 0, 0.72);
+  }
+
+  body.cs-mobile-sidebar-open .cs-sidebar {
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+
+  body.cs-mobile-sidebar-open .cs-sidebar-backdrop {
+    display: block;
+  }
+
+  .cs-sidebar-open-btn {
+    display: grid !important;
+  }
+
+  body.cogni-chatgpt-app:not(.cogni-has-external-tab) .ask-cognisphere-dropdown,
+  body.cogni-chatgpt-app:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.open,
+  body.cogni-chatgpt-app.cs-artifact-open:not(.cogni-has-external-tab) .ask-cognisphere-dropdown,
+  body.cogni-chatgpt-app.cs-artifact-open:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.open {
+    left: 0 !important;
+    right: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+  }
+
+  /* On mobile/small screens: ANY split panel, workspace, browser, drawer, or modal opens full screen */
+  body.cs-artifact-open .cs-artifact-panel {
+    position: fixed !important;
+    inset: 0 !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    border-left: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    z-index: 1000012 !important;
+  }
+
+  .cs-artifact-resizer,
+  .cogni-split-resize-divider {
+    display: none !important;
+    pointer-events: none !important;
+  }
+
+  .cs-artifact-head {
+    padding: 0 12px !important;
+  }
+
+  body.cogni-chatgpt-app .cogni-page-slide-shell[data-active="true"],
+  body.cogni-chatgpt-app .cogni-page-slide-frame[data-active="true"] {
+    position: fixed !important;
+    inset: 0 !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    border-radius: 0 !important;
+    z-index: 1000012 !important;
+  }
+
+  body.cogni-chatgpt-app .cogni-history-drawer,
+  body.cogni-chatgpt-app .cogni-memory-drawer {
+    position: fixed !important;
+    inset: 0 !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    transform: none !important;
+    border-radius: 0 !important;
+    border: none !important;
+    z-index: 1000012 !important;
+  }
+
+  .cs-modal-backdrop {
+    padding: 0 !important;
+  }
+
+  .cs-modal {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    border-radius: 0 !important;
+    border: none !important;
+  }
+
+  .cs-starter-grid,
+  .cs-tools-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cs-composer-hints {
+    display: none;
+  }
+
+  .cs-header-ws-btn span {
+    display: none;
+  }
+}

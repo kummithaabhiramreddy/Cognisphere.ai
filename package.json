@@ -1,22 +1,16 @@
 {
-  "name": "worldbrain.ai",
+  "name": "cognisphere-ai-platform",
   "version": "1.0.0",
-  "description": "",
+  "description": "Standalone CogniSphere AI Platform (frontend + zero-dependency Node.js & Vercel serverless API backend)",
   "main": "server.js",
+  "private": true,
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "start": "node server.js",
-    "vercel-build": "echo 'Vercel build complete'"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
-  "dependencies": {
-    "bcryptjs": "^3.0.3",
-    "cors": "^2.8.6",
-    "dotenv": "^17.4.2",
-    "express": "^5.2.1",
-    "jsonwebtoken": "^9.0.3",
-    "pg": "^8.22.0"
+    "dev": "node --watch server.js",
+    "test": "node ai/test-suite.js",
+    "test:live": "node ai/test-suite.js --live"
   }
 }

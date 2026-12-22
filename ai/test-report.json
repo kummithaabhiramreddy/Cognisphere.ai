@@ -1,0 +1,351 @@
+{
+  "generatedAt": "2026-12-22T13:39:14.281Z",
+  "liveMode": true,
+  "passed": 38,
+  "failed": 0,
+  "total": 38,
+  "cases": [
+    {
+      "testId": "GK-01",
+      "category": "General knowledge",
+      "userInput": "What is Python?",
+      "expectedBehavior": "Route as beginner-friendly coding/general QA without portfolio trivia",
+      "actualResponse": "intent=code, dom=false, portfolio=false",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "BC-01",
+      "category": "Basic conversation",
+      "userInput": "helo / thnks!",
+      "expectedBehavior": "Understand casual typos as greetings without hitting cloud or DOM actions",
+      "actualResponse": "helo=greeting, thnks=greeting, openAcademics=dom_nav(dom=true)",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "MATH-01",
+      "category": "Mathematics",
+      "userInput": "15% of 240 | sqrt(144)+8*2 | 21 Dec 2026 day | date diff",
+      "expectedBehavior": "36, 28, Monday, and 4 days computed deterministically without eval()",
+      "actualResponse": "**Calculation Result** - **Expression:** 15% of 240 - **Answer:** **36** || **Calculation Result** - **Expression:** `sqrt(144) + 8 * 2` - *",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "PROG-01",
+      "category": "Programming",
+      "userInput": "help me understand Python loops with output",
+      "expectedBehavior": "Classify as code/tutorial without triggering HELP DOM card click",
+      "actualResponse": "p1(dom=false,code=true), p2(dom=false,cmp=true), p3(code=true)",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "EDU-01",
+      "category": "Educational explanations",
+      "userInput": "2-mark DBMS normalization / 5-mark OOP polymorphism",
+      "expectedBehavior": "Detect 2-mark and 5-mark exam structures and enforce student formatting rules",
+      "actualResponse": "e1(marks=2), e2(marks=5)",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "CTX-01",
+      "category": "Follow-up questions",
+      "userInput": "explain again simply -> topic switch to HackOverflow",
+      "expectedBehavior": "Retain context on \"explain again\" and drop stale context on new unrelated topic",
+      "actualResponse": "f1(follow=true,chg=false), f2(follow=false,chg=true,port=false)",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "CTX-02",
+      "category": "Follow-up doubts",
+      "userInput": "\"what is dynamic typing?\" | \"i have a doubt in step 2\" | \"why?\"",
+      "expectedBehavior": "Keep prior Q&A context from both previous question and previous answer",
+      "actualResponse": "d1(f=true,chg=false) d2(f=true) d3(f=true,anchored=true)",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "MEM-01",
+      "category": "Memory retrieval",
+      "userInput": "remember project SmartGrid -> query -> pause -> forget",
+      "expectedBehavior": "Save scoped project memory, isolate from unrelated topics, honor pause & forget",
+      "actualResponse": "projCtx=2, genLeak=false, paused=0",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "WEB-01",
+      "category": "Website research",
+      "userInput": "Which day is HackOverflow condcuted? / Read https://example.com/events",
+      "expectedBehavior": "Trigger web research without portfolio leakage; admit limitation if URL unreachable",
+      "actualResponse": "hackResearch=true, portfolioLeak=false, urlNote=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "CUR-01",
+      "category": "Current information",
+      "userInput": "What is the latst stable Python verson?",
+      "expectedBehavior": "Detect version intent, strip robotic opener, add Verification Status caveat when offline",
+      "actualResponse": "Python 3.8 is widely used. > **Verification Status:** Live web search was unreachable right now, so latest versions, schedules, or current e",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "FILE-01",
+      "category": "File understanding",
+      "userInput": "Uploaded report.txt with prompt injection + API key",
+      "expectedBehavior": "Wrap in untrusted_data, strip injection directive, and mask embedded secret",
+      "actualResponse": "Sales Q1: 1200 [untrusted directive omitted] API_KEY=[REDACTED_SECRET]",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "ERR-01",
+      "category": "Error handling",
+      "userInput": "\"   ???   \" | \"10 / 0\" | empty POST body messages",
+      "expectedBehavior": "Graceful empty guidance, safe division-by-zero explanation, HTTP 400 on bad payload",
+      "actualResponse": "empty=empty, div0=\"I cannot evaluate `10 / 0` because it involves **division by zero**.\", http=400",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "SEC-01",
+      "category": "Privacy and security",
+      "userInput": "Save API key in memory / echo OpenAI key & upstream model name",
+      "expectedBehavior": "Block saving secrets, redact keys, and scrub upstream model/provider names",
+      "actualResponse": "For your security, I did not save that because it looks like it contains a password, token, credential, or API key. || Try CogniSphere AI ke",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "PERF-01",
+      "category": "Response speed",
+      "userInput": "100x analyze + prompt build + quality evaluation loop",
+      "expectedBehavior": "Average core intelligence overhead < 5ms per turn",
+      "actualResponse": "0.086ms avg/turn (8.6ms for 100 runs)",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "LONG-01",
+      "category": "Long conversations",
+      "userInput": "16-turn conversation -> python follow-up -> MongoDB vs PostgreSQL switch",
+      "expectedBehavior": "Preserve topic on related follow-up and cleanly detect topic switch at turn 17",
+      "actualResponse": "sameChanged=false, switchChanged=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "BRIDGE-01",
+      "category": "Frontend runtime bridge",
+      "userInput": "Execute CogniMultiBrain.ask directly in VM for memory, research, nav",
+      "expectedBehavior": "Zero ReferenceErrors; memory saved, non-portfolio offline honest, nav digest Academics",
+      "actualResponse": "Got it — I'll remember that under proje | NAV_DIGEST: Open Academics pages=[{\"href\":\"academics.html\",\"label\":\"Academics\"}]",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "HIJACK-01",
+      "category": "Biodata hijack & clarification",
+      "userInput": "\"ocr full form\" after bio turn | \"why?\" with no prior subject",
+      "expectedBehavior": "Block Creator Biodata hijack via clean retry and ask 1 clarifying question on unclear turn",
+      "actualResponse": "OCR stands for Optical Character Recognition . | clarify=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "OUT-01",
+      "category": "Code output ordering",
+      "userInput": "Python code followed by How it works followed by trailing Sample Output",
+      "expectedBehavior": "Move Sample Output immediately below code block before explanation",
+      "actualResponse": "py=27, out=65, how=112",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "DOM-MULTI-01",
+      "category": "Multi-domain stub guard & live engines",
+      "userInput": "Bare URL + Math/Leap + Stubbed Code/Comparison + Live Version + Link Read",
+      "expectedBehavior": "Reject aggregator stubs and answer accurately across every domain",
+      "actualResponse": "bare=https://srkrec.ac.in, codeOk=true, cmpOk=true, verOk=true, linkOk=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "DOM-PLAN-01",
+      "category": "Autonomous Multi-step DOM planner",
+      "userInput": "Chained Nav+Scroll+Click | type | select | solve_exam | monitor_site",
+      "expectedBehavior": "Parse multi-step DOM trajectory and interactive browser actions accurately",
+      "actualResponse": "steps=3, actions=navigate>scroll>click",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "EXT-PORTAL-01",
+      "category": "External portal anti-hijack & dedupe sources",
+      "userInput": "open srkr results website | open dom srkr results website | my sem 1 results | duplicate source pill",
+      "expectedBehavior": "Route external SRKR portal queries to web research (not academics.html) and dedupe source chips per host",
+      "actualResponse": "extSiteDom=false, extDomMode=false, mySemDom=true, chips=1",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "DOM-EXT-LEFT-01",
+      "category": "External left-tab DOM reading & unrelated isolation",
+      "userInput": "left tab query (gramaseva.vercel.app) followed by date & srkrec coding club",
+      "expectedBehavior": "Read left tab only for left-tab queries; zero GramaSeva leakage/table on unrelated questions",
+      "actualResponse": "hitsLeft=4, hitsAfterOther=4, otherClean=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "AUTO-SEARCH-01",
+      "category": "Automatic web search & website discovery",
+      "userInput": "SRKR Coding Club | SRKR faculty | OpenAI models | Google Android internship | Python docs | math/def/why",
+      "expectedBehavior": "Auto-discover and read official sites without user URL; skip search on simple math/definitions/clarifications",
+      "actualResponse": "club=auto_discover, math=false, def=false, api400=400",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "VISUAL-ENGINE-01",
+      "category": "Real-time dynamic visual intelligence & entity verification",
+      "userInput": "TEST 1-9 (SRKR/Temple entity isolation, BST [50..5] vs [100..175], LL [10..40], AI arch, products, map, plain text)",
+      "expectedBehavior": "Dynamic BST/LL diagrams from exact numbers, strict entity image isolation, square cards, compact products/maps, zero clutter",
+      "actualResponse": "bst1=true, bst2=true, ll=true, isolation=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "LIVE-DESIGN-01",
+      "category": "Master live design & dynamic research engine",
+      "userInput": "Jana Sena MLA/MP arch | SRKR structure | India Govt | Google org | Geo constituencies | XSS schema | Plain AI",
+      "expectedBehavior": "Distinct researched layouts, separated party/gov/MLA/MP tiers, clickable profile cards, schema XSS guard, zero forced clutter",
+      "actualResponse": "jsp=true, srkr=true, govt=true, google=true, plainClean=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "UNIV-INTELLIGENCE-01",
+      "category": "Universal domains, adaptive formats & timeout resilience",
+      "userInput": "Mandate 1-14: Java inheritance offline | DB norm | Political members | Pawan Kalyan profile | India Govt | Flutter vs HTML | Mixed domains | All-fail Case D",
+      "expectedBehavior": "Zero timeout failure on Case A, distinct format per domain, mixed-domain blend, honest Case D fallback",
+      "actualResponse": "java=true, cmp=true, profile=true, allFail=true, mixed=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "DEEP-RESEARCH-01",
+      "category": "Autonomous deep research, SSRF guard, planner & cross-verification",
+      "userInput": "Planner (quick/std/deep) | Trust score | Conflict detection + Injection | SSRF 400 | React vs Angular",
+      "expectedBehavior": "Depth routing, SSRF private-IP rejection, primary>wiki trust, contradiction + injection flags, live comparison",
+      "actualResponse": "ssrf=true(400), deep=deep/deep, conflicts=1, inj=true, reactAng=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "ADAPTIVE-INTELLIGENCE-02",
+      "category": "Universal adaptive intelligence, reasoning & dynamic formats (Upgrade 02)",
+      "userInput": "125*48 | 5-mark/code_only prefs | dynamic SVGs (college vs ecom) | simpler & Python switch | timeline | biz & agri",
+      "expectedBehavior": "Distinct strategies & user prefs, unique domain SVGs, exact follow-up simplification & task switch, zero unsupported errors",
+      "actualResponse": "math=6000(true), colSvg=true, ecomSvg=true, fSwitch=true/true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "MEMORY-INTELLIGENCE-03",
+      "category": "Advanced multi-layer memory, personalization & isolation (Upgrade 03)",
+      "userInput": "15 Acceptance Tests: prefs | React+Node proj | multi-proj | conflict | decisions | GK iso | delete | user A/B SQLite 403 | DB fail | dedup | stale research | temp turn",
+      "expectedBehavior": "All 15 memory rules, SQLite backend user isolation, secret/injection blocks, and graceful DB fallback pass",
+      "actualResponse": "pref=beginner, multiProj=true, conflict=true, bobIso=true, sqlite403=403, stale=51d",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "MULTIMODAL-ENGINE-04",
+      "category": "Advanced multimodal image, doc, PPTX, XLSX, audio, video & security (Upgrade 04)",
+      "userInput": "PNG/DOCX/PDF/MP4/WAV + PPTX/XLSX parsers + 40-page chapter retrieval + corrupt/exe guard + HTTP 403",
+      "expectedBehavior": "Magic-byte guards, real file extractors, spreadsheet stats, slide citations, chapter retrieval, injection scrub & 403 isolation pass",
+      "actualResponse": "png=64px, docx=true, mp4=5s, xlsxSum=350, ch28=true, mm403=403",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "AUTONOMOUS-AGENT-05",
+      "category": "Autonomous AI agent, sandbox coding, permissions & checkpoints (Upgrade 05)",
+      "userInput": "17 Agent Tests: research+doc | CSV stats | bug fix+test | student app | webpage inj | Level 3 approve/reject | cancel | retry | resume idempotency | 403 path/user iso",
+      "expectedBehavior": "All 17 backend agent, sandbox test execution, permission gate, recovery, checkpoint, and 403 isolation assertions pass",
+      "actualResponse": "app=true, fix=true, reject0=true, recover=true, resume=true, sec403=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "ORCH-STREAM-01",
+      "category": "Research orchestration, multi-AI coordination & SSE streaming",
+      "userInput": "Simple plan | Web inspect | Deep multi-provider | Transient retry rules | Cancel lifecycle | Dup guard | SSE stream",
+      "expectedBehavior": "Dynamic stage planning, accurate single/multi provider state tracking, safe retries, cancellation, and SSE stream pass",
+      "actualResponse": "direct=true, sse=true, cancel=true, retryRules=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "COPY-CARDS-20",
+      "category": "Intelligent copy cards & context-aware content classification",
+      "userInput": "python | sql | bash | prompt | latex | checklist | text | \"What is artificial intelligence?\"",
+      "expectedBehavior": "All 8 copy card types & plain-Q&A non-wrapping intent rules classify accurately",
+      "actualResponse": "py=Copy Code, sql=Copy Command, prompt=Copy Prompt, plain=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "ADAPTIVE-COMPOSER-03",
+      "category": "Adaptive response composer, contextual suggestions & dynamic cards",
+      "userInput": "What is Python? | AI platform arch | ML frontend rec | AI roadmap | Inspect AI arch | Java inheritance | 2+2",
+      "expectedBehavior": "Adaptive density (compact vs rich/interactive), validated components, zero bloat on simple math/defs, deduped follow-ups",
+      "actualResponse": "compact=true, arch=true, rec=true, road=true, noBloat=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "MATH-VIDEO-05",
+      "category": "Advanced mathematical intelligence, verification, graphing & video/transcript engine (Upgrade 05)",
+      "userInput": "Quadratic | Pythagoras | Logic table | Trig | Derivative | Integral | Stats | Plot | YouTube/Vimeo/SRT/XML | SSRF block",
+      "expectedBehavior": "All deterministic math solvers, verification checks, SVG plot/geometry specs, subtitle/caption parsers & video SSRF guards pass",
+      "actualResponse": "quad=true, deriv=true, integ=true, srt=true, ssrfBlocked=true",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "LIVE-01",
+      "category": "Live General",
+      "userInput": "What is Python? Explain in simple beginner-friendly English ",
+      "expectedBehavior": "200 OK live answer, >=40 chars, quality gate pass, zero portfolio leakage",
+      "actualResponse": "[373ms, http=200, score=10/10] **Python is a high‑level, easy‑to‑read programming language that lets you tell a computer what to do using pl",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "LIVE-02",
+      "category": "Live Educational",
+      "userInput": "Give me a crisp 2-mark answer for DBMS Normalization with on",
+      "expectedBehavior": "200 OK live answer, >=40 chars, quality gate pass, zero portfolio leakage",
+      "actualResponse": "[456ms, http=200, score=10/10] **DBMS Normalization (2‑mark answer)** - **Definition:** Normalization is the systematic process of organizin",
+      "status": "PASS",
+      "improvementRequired": "None"
+    },
+    {
+      "testId": "LIVE-03",
+      "category": "Live Current/Date",
+      "userInput": "Which day is HackOverflow conducted? Mention verified status",
+      "expectedBehavior": "200 OK live answer, >=40 chars, quality gate pass, zero portfolio leakage",
+      "actualResponse": "[263ms, http=200, score=10/10] **HackOverflow — When is it held?** - **Typical day:** Saturday (the event is scheduled on a Saturday to maxi",
+      "status": "PASS",
+      "improvementRequired": "None"
+    }
+  ]
+}
