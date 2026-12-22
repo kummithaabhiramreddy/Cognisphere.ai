@@ -1,0 +1,63 @@
+'use strict';
+
+// Vercel serverless health endpoint: GET /api/health
+// Exposes ONLY boolean readiness flags (never API keys or secrets).
+module.exports = async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', process.env.ALLOWED_ORIGIN || '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method !== 'GET') return res.status(405).json({ ok: false, error: 'GET only' });
+
+  let sqliteAvailable = false;
+  try {
+    const sqlite = require('node:sqlite');
+    sqliteAvailable = Boolean(sqlite && sqlite.DatabaseSync);
+  } catch (e) {
+    sqliteAvailable = false;
+  }
+
+  return res.status(200).json({
+    ok: true,
+    service: 'CogniSphere AI Platform',
+    version: '2.0.0',
+    runtime: process.env.VERCEL ? 'vercel-serverless' : 'node',
+    nodeVersion: process.version,
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+    endpoints: [
+      '/api/health',
+      '/api/chat',
+      '/api/search',
+      '/api/research',
+      '/api/media',
+      '/api/memory',
+      '/api/multimodal',
+      '/api/agent',
+    ],
+    capabilities: {
+      sqliteMemory: sqliteAvailable,
+      chatProviders: {
+        gemini: Boolean(process.env.GEMINI_API_KEY),
+        openai: Boolean(process.env.OPENAI_API_KEY),
+        ollama: Boolean(process.env.OLLAMA_URL),
+        cognisphereStream: true,
+      },
+      searchProviders: {
+        brave: Boolean(process.env.BRAVE_SEARCH_API_KEY),
+        serper: Boolean(process.env.SERPER_API_KEY),
+        bing: Boolean(process.env.BING_SEARCH_API_KEY),
+        searxng: Boolean(process.env.SEARXNG_URL),
+        openWeb: true,
+      },
+      mediaProviders: {
+        unsplash: Boolean(process.env.UNSPLASH_ACCESS_KEY),
+        pexels: Boolean(process.env.PEXELS_API_KEY),
+        wikimediaAndMaps: true,
+      },
+      deepResearch: true,
+      multimodalParser: true,
+      autonomousAgent: true,
+    },
+  });
+};
