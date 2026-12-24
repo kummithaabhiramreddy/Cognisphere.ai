@@ -12,31 +12,87 @@ const hits = new Map();
 const evidenceStore = new Map(); // sessionId -> { id, query, depth, retrievedAt, claims, conflicts, sources }
 const MAX_SESSIONS = 40;
 
+function decodeBasicEntities(s) {
+  return String(s || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+}
+
+function canonicalizeSourceUrl(urlStr) {
+  try {
+    const u = new URL(String(urlStr || '').trim());
+    u.hash = '';
+    u.hostname = u.hostname.toLowerCase().replace(/^www\./, '');
+    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'ref', 'fbclid', 'gclid'].forEach((k) => u.searchParams.delete(k));
+    let out = u.toString();
+    if (out.endsWith('/') && u.pathname !== '/') out = out.slice(0, -1);
+    return out;
+  } catch (e) {
+    return String(urlStr || '').trim().toLowerCase().replace(/\/+$/, '');
+  }
+}
+
+function dedupeSourcesByUrl(sources = []) {
+  const seen = new Set();
+  const out = [];
+  for (const s of sources) {
+    if (!s || !s.url) continue;
+    const key = canonicalizeSourceUrl(s.url);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+  }
+  return out;
+}
+
 function extractSafePageFields(htmlRaw, urlStr) {
   const html = String(htmlRaw || '');
   const titleM = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = titleM ? titleM[1].replace(/\s+/g, ' ').trim().slice(0, 140) : urlStr;
+  const title = titleM ? decodeBasicEntities(titleM[1]).replace(/\s+/g, ' ').trim().slice(0, 140) : urlStr;
+  const descM = html.match(/<meta[^>]+(?:name=["']description["']|property=["']og:description["'])[^>]+content=["']([^"']{10,360})["']/i);
+  const description = descM ? decodeBasicEntities(descM[1]).replace(/\s+/g, ' ').trim() : '';
   const pubM = html.match(/<meta[^>]+(?:property=["']article:published_time["']|name=["'](?:date|pubdate|citation_publication_date)["'])[^>]+content=["']([^"']{4,40})["']/i);
   const publishedTime = pubM ? pubM[1].trim() : '';
+
+  // Remove non-content chrome (scripts, styles, nav, header, footer, aside, forms, ads/cookie banners)
+  const cleanedHtml = html
+    .replace(/<(script|style|noscript|svg|nav|header|footer|aside|form)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ');
+
+  // Prefer <article> or <main> container when substantive
+  const articleM = cleanedHtml.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i);
+  const mainM = cleanedHtml.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
+  const contentCandidate = (articleM && articleM[1].replace(/<[^>]+>/g, ' ').trim().length >= 180)
+    ? articleM[1]
+    : ((mainM && mainM[1].replace(/<[^>]+>/g, ' ').trim().length >= 180) ? mainM[1] : cleanedHtml);
+
   const headings = [];
   const hRe = /<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/gi;
   let hm;
-  while ((hm = hRe.exec(html)) !== null && headings.length < 12) {
-    const ht = hm[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  while ((hm = hRe.exec(contentCandidate)) !== null && headings.length < 12) {
+    const ht = decodeBasicEntities(hm[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
     if (ht && ht.length >= 3) headings.push(ht.slice(0, 100));
   }
-  const stripped = html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
+  const tablesCount = (contentCandidate.match(/<table\b/gi) || []).length;
+  const listsCount = (contentCandidate.match(/<(?:ul|ol)\b/gi) || []).length;
+
+  const stripped = decodeBasicEntities(contentCandidate.replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
-  const safe = CogniCore.sanitizeUntrustedContent(stripped.slice(0, 4000), urlStr);
+  const wordCount = stripped ? stripped.split(/\s+/).length : 0;
+  const safe = CogniCore.sanitizeUntrustedContent(stripped.slice(0, 4500), urlStr);
   return {
     title,
+    description,
     publishedTime,
     headings,
+    tablesCount,
+    listsCount,
+    wordCount,
     excerpt: safe.cleanText,
     hadInjection: safe.hadInjection
   };
@@ -259,8 +315,9 @@ async function runDeepResearch(query, explicitUrls = [], fetchFn = fetch, opts =
     if (lifecycle) lifecycle.setStage('searching', 'completed', `Collected ${evidence.length} source(s)`);
   }
 
+  const dedupedEvidence = dedupeSourcesByUrl(evidence);
   if (lifecycle) lifecycle.setStage('verifying', 'active', 'Checking information accuracy & conflicts...');
-  const verified = CogniCore.crossVerifyClaims(evidence, query);
+  const verified = CogniCore.crossVerifyClaims(dedupedEvidence, query);
   if (lifecycle) {
     lifecycle.setStage('comparing', 'completed', `Compared ${verified.independentSourceCount} source(s)`);
     lifecycle.setStage('verifying', 'completed', `Verified ${verified.claims.length} claim(s)`);
@@ -339,8 +396,8 @@ module.exports = async (req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     const reqCtrl = new AbortController();
-    if (typeof req.on === 'function') {
-      req.on('close', () => { try { reqCtrl.abort(); } catch (e) { } });
+    if (typeof res.on === 'function') {
+      res.on('close', () => { if (!res.writableEnded) { try { reqCtrl.abort(); } catch (e) { } } });
     }
     const report = await runDeepResearch(cleanQ, Array.isArray(urls) ? urls : [], fetch, {
       requestId: String((req.body && req.body.requestId) || ''),
@@ -364,3 +421,6 @@ module.exports = async (req, res) => {
 
 module.exports.runDeepResearch = runDeepResearch;
 module.exports.fetchUrlSafe = fetchUrlSafe;
+module.exports.extractSafePageFields = extractSafePageFields;
+module.exports.canonicalizeSourceUrl = canonicalizeSourceUrl;
+module.exports.dedupeSourcesByUrl = dedupeSourcesByUrl;

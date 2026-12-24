@@ -4,6 +4,7 @@
    ========================================================================== */
 
 :root {
+  color-scheme: dark;
   --cs-bg: #0f131a;
   --cs-bg-elev: #151a23;
   --cs-sidebar: #090c11;
@@ -666,7 +667,7 @@ body.cogni-chatgpt-app:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.mi
   flex-direction: column !important;
   justify-content: space-between !important;
   background:
-    radial-gradient(ellipse 92% 62% at 50% 24%, rgba(36, 56, 98, 0.48) 0%, rgba(22, 34, 62, 0.28) 42%, #0f1014 76%) !important;
+    radial-gradient(ellipse 86% 56% at 50% 24%, rgba(28, 44, 78, 0.34) 0%, rgba(18, 28, 52, 0.2) 44%, #0f1014 78%) !important;
   transition: left 0.22s cubic-bezier(0.22, 1, 0.36, 1), right 0.22s cubic-bezier(0.22, 1, 0.36, 1), width 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
@@ -1103,29 +1104,44 @@ body.cs-multiline-mode #askCognispherePillInput {
 .cs-stop-gen-btn {
   display: none;
   align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 11px;
-  border-radius: 999px;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
   border: 1px solid rgba(248, 113, 113, 0.45);
-  background: rgba(248, 113, 113, 0.14);
+  background: rgba(248, 113, 113, 0.16);
   color: #fecaca;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background 0.15s ease, transform 0.12s ease;
 }
 
-.cs-stop-gen-btn.show {
+.cs-stop-gen-btn:hover {
+  background: rgba(248, 113, 113, 0.28);
+  transform: scale(1.04);
+}
+
+.cs-stop-gen-btn.show,
+body.cs-is-generating .cs-stop-gen-btn {
   display: inline-flex;
 }
 
+/* Single unified Send <-> Stop button slot (ChatGPT / Claude style) */
+body.cs-is-generating #askCognispherePillSubmit {
+  display: none !important;
+}
+
+/* Hide duplicate inline Cancel pill beside status text */
+.cogni-cancel-research-btn {
+  display: none !important;
+}
+
 .cs-stop-square {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
   border-radius: 2px;
-  background: #fecaca;
+  background: #f8fafc;
 }
 
 .cs-composer-footer {
@@ -1348,6 +1364,12 @@ body.cs-artifact-open .cs-artifact-panel {
   flex-direction: column;
   padding: 12px;
   gap: 10px;
+}
+
+.cs-artifact-body:has(> .cs-ext-frame) {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
 }
 
 .cs-artifact-editor {
@@ -1588,6 +1610,519 @@ body.cs-artifact-open .cs-artifact-panel {
   overflow: auto;
 }
 
+/* AI Provider Router Dashboard */
+.cs-provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-provider-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-provider-card.is-active {
+  border-color: rgba(0, 230, 118, 0.42);
+  background: rgba(0, 230, 118, 0.045);
+}
+
+.cs-provider-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cs-provider-top strong {
+  font-size: 13.5px;
+  color: #f8fafc;
+}
+
+.cs-provider-model {
+  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+  color: var(--cs-muted);
+  margin-top: 2px;
+}
+
+.cs-provider-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.8px;
+  color: var(--cs-muted);
+}
+
+.cs-prov-pill {
+  font-family: 'DM Mono', monospace;
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--cs-border);
+  color: var(--cs-muted);
+  background: rgba(255, 255, 255, 0.04);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cs-prov-pill.active,
+.cs-prov-pill.st-available {
+  color: #86efac;
+  border-color: rgba(0, 230, 118, 0.4);
+  background: rgba(0, 230, 118, 0.12);
+}
+
+.cs-prov-pill.st-recovering {
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.4);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.cs-prov-pill.st-rate_limited,
+.cs-prov-pill.st-temporarily_unavailable {
+  color: #fde68a;
+  border-color: rgba(245, 185, 66, 0.4);
+  background: rgba(245, 185, 66, 0.12);
+}
+
+.cs-prov-pill.st-quota_exhausted,
+.cs-prov-pill.st-auth_required,
+.cs-prov-pill.st-endpoint_not_found,
+.cs-prov-pill.st-invalid_model,
+.cs-prov-pill.st-budget_exceeded {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.42);
+  background: rgba(248, 113, 113, 0.12);
+}
+
+.cs-prov-pill.st-disabled {
+  color: var(--cs-dim);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.cs-prov-pill.role-primary {
+  color: #86efac;
+  border-color: rgba(0, 230, 118, 0.35);
+  background: rgba(0, 230, 118, 0.1);
+}
+
+.cs-prov-pill.role-secondary {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.cs-prov-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.cs-flow-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-family: 'DM Mono', monospace;
+  border: 1px solid var(--cs-border);
+  color: var(--cs-muted);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.cs-flow-node.is-verified {
+  color: #86efac;
+  border-color: rgba(0, 230, 118, 0.38);
+  background: rgba(0, 230, 118, 0.1);
+}
+
+.cs-flow-node.is-configured {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.cs-flow-node.is-warn {
+  color: #fde68a;
+  border-color: rgba(245, 185, 66, 0.38);
+  background: rgba(245, 185, 66, 0.1);
+}
+
+.cs-flow-node.is-error {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.38);
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.cs-flow-arrow {
+  color: var(--cs-dim);
+  font-size: 12px;
+}
+
+.cs-catalog-row {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cs-catalog-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cs-prov-pill.cat-A,
+.cs-prov-pill.cat-D {
+  color: #86efac;
+  border-color: rgba(0, 230, 118, 0.4);
+  background: rgba(0, 230, 118, 0.12);
+}
+
+.cs-prov-pill.cat-B {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.38);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.cs-prov-pill.cat-C,
+.cs-prov-pill.cat-G {
+  color: #fde68a;
+  border-color: rgba(245, 185, 66, 0.38);
+  background: rgba(245, 185, 66, 0.1);
+}
+
+.cs-prov-pill.cat-E,
+.cs-prov-pill.cat-F {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.38);
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.cs-ext-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 11.5px;
+  color: var(--cs-muted);
+  border-bottom: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.025);
+  flex-shrink: 0;
+}
+
+.cs-ext-url {
+  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+  color: #cbd5e1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.cs-ext-frame {
+  width: 100%;
+  flex: 1;
+  min-height: 360px;
+  border: none;
+  background: #0f131a;
+}
+
+.cs-ext-media-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  gap: 12px;
+  overflow: auto;
+}
+
+.cs-ext-media-wrap video,
+.cs-ext-media-wrap audio {
+  max-width: 100%;
+  width: 100%;
+  border-radius: 10px;
+}
+
+.cs-ext-note {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--cs-dim);
+  border-bottom: 1px solid var(--cs-border);
+  background: rgba(245, 185, 66, 0.04);
+  flex-shrink: 0;
+}
+
+.cogni-ai-chat-body img {
+  cursor: zoom-in;
+}
+
+/* Dock native CogniVisualEngine lightbox (images, products, profiles, SVG diagrams, architecture) right inside Split Workspace */
+body.cs-lightbox-docked #csArtifactPanel .cs-artifact-head,
+body.cs-lightbox-docked #csArtifactPanel .cs-artifact-body {
+  display: none !important;
+}
+
+#csArtifactPanel > #cogniVisualLightbox {
+  position: relative !important;
+  inset: auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  padding: 0 !important;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  z-index: 2 !important;
+  display: none !important;
+  flex-direction: column !important;
+}
+
+#csArtifactPanel > #cogniVisualLightbox.open {
+  display: flex !important;
+}
+
+#csArtifactPanel > #cogniVisualLightbox .cogni-lightbox-dialog {
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+#csArtifactPanel > #cogniVisualLightbox .cogni-lightbox-stage {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow: auto !important;
+  padding: 14px !important;
+}
+
+#csArtifactPanel > #cogniVisualLightbox .cogni-lightbox-topbar {
+  padding: 10px 14px !important;
+}
+
+#csArtifactPanel > #cogniVisualLightbox .cogni-lightbox-foot {
+  padding: 10px 14px !important;
+}
+
+/* Dock all sidebar panels (Projects, Library, Tools, Settings, Help, AI Providers, Global Catalog) inside Split Workspace */
+body.cs-panel-docked #csArtifactPanel .cs-artifact-head,
+body.cs-panel-docked #csArtifactPanel .cs-artifact-body {
+  display: none !important;
+}
+
+#csArtifactPanel > #csModalBackdrop {
+  position: relative !important;
+  inset: auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  padding: 0 !important;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  z-index: 2 !important;
+  display: none !important;
+  align-items: stretch !important;
+  justify-content: stretch !important;
+}
+
+#csArtifactPanel > #csModalBackdrop.open {
+  display: flex !important;
+}
+
+#csArtifactPanel > #csModalBackdrop .cs-modal {
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+#csArtifactPanel > #csModalBackdrop .cs-modal-head {
+  padding: 12px 16px !important;
+  border-bottom: 1px solid var(--cs-border) !important;
+}
+
+#csArtifactPanel > #csModalBackdrop .cs-modal-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  padding: 14px 16px 20px !important;
+}
+
+/* Persistent Chrome-style single-row header inside Split Workspace */
+.cs-ws-navbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  min-height: 42px;
+  border-bottom: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.025);
+  flex-shrink: 0;
+  z-index: 4;
+}
+
+.cs-ws-navbar #csWsTopCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  line-height: 1;
+}
+
+body.cs-panel-docked #csWsNavBar #csArtifactLang,
+body.cs-panel-docked #csWsNavBar #csWsTopActions,
+body.cs-lightbox-docked #csWsNavBar #csArtifactLang,
+body.cs-lightbox-docked #csWsNavBar #csWsTopActions {
+  display: none !important;
+}
+
+.cs-ws-nav-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cs-ws-nav-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--cs-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--cs-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease, border-color 0.14s ease;
+}
+
+.cs-ws-nav-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cs-ws-nav-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.cs-ws-nav-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.cs-ws-nav-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #cbd5e1;
+  font-family: 'DM Mono', monospace;
+}
+
+/* Keep panel/lightbox heights clean beneath the persistent nav bar */
+#csArtifactPanel > #csModalBackdrop,
+#csArtifactPanel > #cogniVisualLightbox {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+body.cs-panel-docked #csWsTopCloseBtn,
+body.cs-lightbox-docked #csWsTopCloseBtn {
+  display: inline-flex;
+}
+
+#csArtifactPanel .cs-artifact-head #csArtifactCloseBtn,
+#csArtifactPanel > #csModalBackdrop .cs-modal-head #csModalCloseBtn,
+#csArtifactPanel > #cogniVisualLightbox [data-lb-act="close"] {
+  display: none !important;
+}
+
+.cs-budget-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  margin: 3px 0;
+}
+
+.cs-budget-fill {
+  height: 100%;
+  background: var(--cs-accent);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.cs-budget-fill.warn { background: var(--cs-amber); }
+.cs-budget-fill.crit { background: var(--cs-danger); }
+
+.cs-alerts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.cs-alert-row {
+  font-size: 11.6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+}
+
+.cs-alert-row.warn {
+  background: rgba(245, 185, 66, 0.1);
+  color: #fde68a;
+}
+
+.cs-alert-row.error {
+  background: rgba(248, 113, 113, 0.12);
+  color: #fecaca;
+}
+
+.cs-alert-row.info {
+  background: rgba(0, 230, 118, 0.1);
+  color: #bbf7d0;
+}
+
 /* ==========================================================================
    RESPONSIVE DESIGN (Tablet & Mobile)
    ========================================================================== */
@@ -1723,4 +2258,27 @@ body.cs-artifact-open .cs-artifact-panel {
   .cs-header-ws-btn span {
     display: none;
   }
+}
+
+/* ==========================================================================
+   GLOBAL TRANSPARENT SCROLLBARS (100% functional scrolling, zero white bars)
+   ========================================================================== */
+html,
+body,
+* {
+  scrollbar-width: none !important;
+  scrollbar-color: transparent transparent !important;
+  -ms-overflow-style: none !important;
+}
+
+*::-webkit-scrollbar,
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-corner {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
 }

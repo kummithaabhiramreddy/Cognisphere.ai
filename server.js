@@ -40,6 +40,7 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MB for multimodal uploads
 // Load all CogniSphere serverless handlers
 const apiHandlers = {
   '/api/chat': require('./ai/chat.js'),
+  '/api/providers': require('./ai/providers.js'),
   '/api/search': require('./ai/search.js'),
   '/api/research': require('./ai/research.js'),
   '/api/media': require('./ai/media.js'),
@@ -144,22 +145,29 @@ function getHealthSnapshot() {
     sqliteAvailable = false;
   }
 
+  const chatHandler = apiHandlers['/api/chat'];
+  const routerSnapshot = chatHandler && chatHandler.router && typeof chatHandler.router.getHealthSnapshot === 'function'
+    ? chatHandler.router.getHealthSnapshot()
+    : null;
+
   return {
     ok: true,
     service: 'CogniSphere AI Platform',
-    version: '2.0.0',
+    version: '2.2.0',
+    runtime: 'node',
     nodeVersion: process.version,
     uptimeSeconds: Math.round(process.uptime()),
     maxUploadMB: Math.round(MAX_BODY_BYTES / (1024 * 1024)),
     timestamp: new Date().toISOString(),
-    endpoints: Object.keys(apiHandlers),
+    endpoints: ['/api/health', ...Object.keys(apiHandlers)],
     capabilities: {
       sqliteMemory: sqliteAvailable,
       chatProviders: {
         gemini: Boolean(process.env.GEMINI_API_KEY),
         openai: Boolean(process.env.OPENAI_API_KEY),
+        anthropic: Boolean(process.env.ANTHROPIC_API_KEY),
         ollama: Boolean(process.env.OLLAMA_URL),
-        cognisphereStream: true,
+        cognisphereStream: /^https?:\/\//i.test(String(process.env.SEARCH_STREAM_URL || '').trim()),
       },
       searchProviders: {
         brave: Boolean(process.env.BRAVE_SEARCH_API_KEY),
@@ -177,6 +185,7 @@ function getHealthSnapshot() {
       multimodalParser: true,
       autonomousAgent: true,
     },
+    providerRouter: routerSnapshot,
   };
 }
 
@@ -329,7 +338,7 @@ server.listen(PORT, HOST, () => {
   const chatReady = Object.entries(health.capabilities.chatProviders)
     .filter(([, v]) => v)
     .map(([k]) => k)
-    .join(', ');
+    .join(', ') || 'none configured (add API key or OLLAMA_URL in .env)';
   const searchReady = Object.entries(health.capabilities.searchProviders)
     .filter(([, v]) => v)
     .map(([k]) => k)

@@ -171,15 +171,23 @@ async function searchImages(query, limit = 4, intentOverride = null) {
   const intent = intentOverride || CogniCore.classifyVisualIntent(query);
   const searchQuery = intent.imageQuery || query;
   const retrievedAt = new Date().toISOString().slice(0, 10);
-  const out = [];
-  const seen = new Set();
+  const candidates = [];
+  const seenUrls = new Set();
+  const seenTitles = new Set();
   const pushImg = (item) => {
     if (!item || !/^https?:\/\//i.test(item.thumb || item.url || '')) return;
     if (!CogniCore.verifyEntityImageMatch(item, intent)) return;
-    const key = (item.orig || item.thumb || item.url).split('?')[0].toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({
+    const rel = typeof CogniCore.scoreImageRelevance === 'function'
+      ? CogniCore.scoreImageRelevance(item, intent)
+      : { ok: true, score: 50, reasons: [] };
+    if (!rel.ok) return;
+    const urlKey = (item.orig || item.thumb || item.url).split('?')[0].toLowerCase().replace(/\/+$/, '');
+    const titleNorm = String(item.title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const titleKey = titleNorm.length >= 12 ? titleNorm : '';
+    if (seenUrls.has(urlKey) || (titleKey && seenTitles.has(titleKey))) return;
+    seenUrls.add(urlKey);
+    if (titleKey) seenTitles.add(titleKey);
+    candidates.push({
       title: String(item.title || searchQuery).slice(0, 90),
       subject: intent.subject || searchQuery,
       thumb: item.thumb || item.url,
@@ -188,6 +196,8 @@ async function searchImages(query, limit = 4, intentOverride = null) {
       sourceUrl: item.sourceUrl || '',
       attribution: item.attribution || 'Verified Source',
       retrievedAt,
+      relevanceScore: rel.score,
+      matchReasons: rel.reasons,
       verified: true
     });
   };
@@ -228,13 +238,15 @@ async function searchImages(query, limit = 4, intentOverride = null) {
           orig: p.urls?.regular,
           source: 'Unsplash',
           sourceUrl: p.links?.html,
+          width: p.width,
+          height: p.height,
           attribution: p.user?.name ? `Unsplash · ${p.user.name}` : 'Unsplash'
         }));
       }
     } catch (e) { }
   }
 
-  if (out.length < limit && process.env.PEXELS_API_KEY) {
+  if (candidates.length < limit && process.env.PEXELS_API_KEY) {
     try {
       const r = await fetch(`https://api.pexels.com/v1/search?query=${encodeURIComponent(searchQuery)}&per_page=${limit + 2}`, {
         headers: { Authorization: process.env.PEXELS_API_KEY },
@@ -246,6 +258,8 @@ async function searchImages(query, limit = 4, intentOverride = null) {
           title: p.alt || searchQuery,
           thumb: p.src?.medium,
           orig: p.src?.large,
+          width: p.width,
+          height: p.height,
           source: 'Pexels',
           sourceUrl: p.url,
           attribution: p.photographer ? `Pexels · ${p.photographer}` : 'Pexels'
@@ -254,12 +268,12 @@ async function searchImages(query, limit = 4, intentOverride = null) {
     } catch (e) { }
   }
 
-  if (out.length < limit) {
+  if (candidates.length < limit) {
     const [openverseRes, commonsRes] = await Promise.all([
       fetch(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(searchQuery)}&page_size=10`, {
         signal: AbortSignal.timeout(TIMEOUT)
       }).then(r => (r.ok ? r.json() : null)).catch(() => null),
-      fetch(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|extmetadata|mime&iiurlwidth=480&format=json&origin=*&gsrsearch=${encodeURIComponent(searchQuery)}`, {
+      fetch(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=10&prop=imageinfo&iiprop=url|size|extmetadata|mime&iiurlwidth=480&format=json&origin=*&gsrsearch=${encodeURIComponent(searchQuery)}`, {
         signal: AbortSignal.timeout(TIMEOUT)
       }).then(r => (r.ok ? r.json() : null)).catch(() => null)
     ]);
@@ -270,6 +284,8 @@ async function searchImages(query, limit = 4, intentOverride = null) {
           title: item.title || searchQuery,
           thumb: item.thumbnail || item.url,
           orig: item.url,
+          width: item.width,
+          height: item.height,
           source: `Openverse (${item.source || 'CC'})`,
           sourceUrl: item.foreign_landing_url || item.url,
           attribution: item.creator ? `${item.creator} (${item.license || 'CC'})` : 'Openverse'
@@ -287,6 +303,8 @@ async function searchImages(query, limit = 4, intentOverride = null) {
         description: metaDesc,
         thumb: ii.thumburl || ii.url,
         orig: ii.url,
+        width: ii.width,
+        height: ii.height,
         source: 'Wikimedia Commons',
         sourceUrl: ii.descriptionurl || '',
         attribution: 'Wikimedia Commons'
@@ -294,7 +312,8 @@ async function searchImages(query, limit = 4, intentOverride = null) {
     });
   }
 
-  return out.slice(0, limit);
+  candidates.sort((a, b) => (b.relevanceScore || 0) - (a.relevanceScore || 0));
+  return candidates.slice(0, limit);
 }
 
 async function geocodePlace(place) {

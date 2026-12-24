@@ -223,6 +223,37 @@
           document.getElementById('cogniPagesPopover')?.classList.remove('active');
           document.getElementById('askCognispherePillInput')?.focus();
         }
+        return;
+      }
+
+      // Open external links & chat images directly inside the CogniSphere Split Workspace
+      if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
+        const link = e.target.closest('a[href]');
+        if (link && !link.hasAttribute('data-bypass-workspace') && !link.hasAttribute('download')) {
+          let rawHref = (link.getAttribute('href') || '').trim();
+          if (/^\/\//.test(rawHref)) rawHref = 'https:' + rawHref;
+          if (/^https?:\/\//i.test(rawHref)) {
+            e.preventDefault();
+            e.stopPropagation();
+            const label = (link.getAttribute('title') || link.textContent || rawHref).trim().slice(0, 64);
+            openExternalInWorkspace(rawHref, label);
+            return;
+          }
+        }
+        const img = e.target.closest('.cogni-ai-chat-body img');
+        if (img && img.src && /^(https?:|data:image\/|blob:)/i.test(img.src)) {
+          // Let native CogniVisualEngine lightbox handle gallery cards, products, profiles & diagrams (zoom, prev/next, SVG download, attribution)
+          if (img.closest('.cogni-visual-img-card, .cogni-product-card, .cogni-profile-card, .cogni-diagram-stage, #cogniVisualLightbox')) {
+            return;
+          }
+          const rect = img.getBoundingClientRect();
+          if (rect.width >= 56 || rect.height >= 56) {
+            e.preventDefault();
+            e.stopPropagation();
+            openExternalInWorkspace(img.currentSrc || img.src, img.alt || 'Image preview', 'image');
+            return;
+          }
+        }
       }
     }, true);
 
@@ -269,8 +300,12 @@
     input.value = promptText;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     if (submitBtn && !submitBtn.disabled) {
+      document.body.classList.add('cs-is-generating');
+      document.getElementById('csStopGenBtn')?.classList.add('show');
       submitBtn.click();
     } else {
+      document.body.classList.add('cs-is-generating');
+      document.getElementById('csStopGenBtn')?.classList.add('show');
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     }
     setTimeout(() => renderSidebarHistory(true), 250);
@@ -281,6 +316,9 @@
       if (window.__cogniActiveAbort && typeof window.__cogniActiveAbort.abort === 'function') {
         window.__cogniActiveAbort.abort();
       }
+      document.querySelectorAll('.cogni-cancel-research-btn').forEach((c) => {
+        try { c.click(); } catch (e) { }
+      });
       document.getElementById('cogniStopDomBtn')?.click();
       showToast('Generation stopped');
     } catch (e) { }
@@ -293,9 +331,11 @@
     if (!btn) return;
     const isBusy = Boolean(
       document.querySelector('#cogniAiChatBody .cogni-ai-status-wrap') ||
+      document.querySelector('#cogniAiChatBody .cogni-cancel-research-btn') ||
       (input && input.disabled)
     );
     btn.classList.toggle('show', isBusy);
+    document.body.classList.toggle('cs-is-generating', isBusy);
   }
 
   /* ========================================================================
@@ -459,6 +499,10 @@
     if (input && !input.dataset.csEnhanced) {
       input.dataset.csEnhanced = '1';
       input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && input.value.trim()) {
+          document.body.classList.add('cs-is-generating');
+          document.getElementById('csStopGenBtn')?.classList.add('show');
+        }
         if (e.key === 'Enter' && e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
@@ -479,7 +523,8 @@
       stopBtn.id = 'csStopGenBtn';
       stopBtn.className = 'cs-stop-gen-btn';
       stopBtn.title = 'Stop generating (Esc)';
-      stopBtn.innerHTML = '<span class="cs-stop-square"></span><span>Stop</span>';
+      stopBtn.setAttribute('aria-label', 'Stop generating');
+      stopBtn.innerHTML = '<span class="cs-stop-square"></span>';
       stopBtn.addEventListener('click', stopGeneration);
       inputRow.insertBefore(stopBtn, submitBtn);
 
@@ -887,27 +932,199 @@
   }
 
   /* ========================================================================
-     6. SPLIT ARTIFACT & FILE PREVIEW WORKSPACE
+     6. SPLIT ARTIFACT & FILE PREVIEW WORKSPACE (with Chrome-style Back/Forward)
      ======================================================================== */
+  const wsNav = { stack: [], index: -1, restoring: false };
+
+  function syncWsNavButtons(label) {
+    const backBtn = document.getElementById('csWsBackBtn');
+    const fwdBtn = document.getElementById('csWsForwardBtn');
+    const pathEl = document.getElementById('csWsNavPath');
+    if (backBtn) backBtn.disabled = wsNav.index <= 0;
+    if (fwdBtn) fwdBtn.disabled = wsNav.index < 0 || wsNav.index >= wsNav.stack.length - 1;
+    if (pathEl && label) {
+      pathEl.textContent = label;
+      pathEl.title = label;
+    }
+  }
+
+  function pushWsHistory(entry) {
+    if (wsNav.restoring || !entry) {
+      syncWsNavButtons(entry && entry.label ? entry.label : undefined);
+      return;
+    }
+    const cur = wsNav.stack[wsNav.index];
+    if (cur && cur.key === entry.key) {
+      syncWsNavButtons(entry.label);
+      return;
+    }
+    wsNav.stack = wsNav.stack.slice(0, wsNav.index + 1);
+    wsNav.stack.push(entry);
+    if (wsNav.stack.length > 30) wsNav.stack.shift();
+    wsNav.index = wsNav.stack.length - 1;
+    syncWsNavButtons(entry.label);
+  }
+
+  function replayWsEntry(entry) {
+    if (!entry) return;
+    wsNav.restoring = true;
+    try {
+      if (entry.kind === 'editor') openEditorArtifact(entry.title, entry.lang, entry.content);
+      else if (entry.kind === 'external') openExternalInWorkspace(entry.url, entry.title, entry.hintKind);
+      else if (entry.kind === 'file' && entry.fileEntry) openFileArtifact(entry.fileEntry);
+      else if (entry.kind === 'view') {
+        if (entry.view === 'history') openHistoryModal();
+        else if (entry.view === 'projects') openProjectsModal();
+        else if (entry.view === 'library') openLibraryModal();
+        else if (entry.view === 'tools') openToolsModal();
+        else if (entry.view === 'settings') openSettingsModal();
+        else if (entry.view === 'help') openHelpModal();
+        else if (entry.view === 'providers') openProvidersModal();
+        else if (entry.view === 'catalog') openProviderCatalogView(entry.cat || 'ALL');
+      } else if (entry.kind === 'modal' && entry.title && entry.html) {
+        openModal(entry.title, entry.html);
+      }
+      syncWsNavButtons(entry.label || entry.title || 'Workspace');
+    } finally {
+      wsNav.restoring = false;
+    }
+  }
+
+  function navigateWsHistory(delta) {
+    const nextIdx = wsNav.index + delta;
+    if (nextIdx < 0 || nextIdx >= wsNav.stack.length) return;
+    wsNav.index = nextIdx;
+    replayWsEntry(wsNav.stack[nextIdx]);
+  }
+
   function openEditorArtifact(title, lang, content) {
+    stopProviderAutoRefresh();
+    providerModalGeneration++;
+    const lb = document.getElementById('cogniVisualLightbox');
+    if (lb) lb.classList.remove('open');
+    const modal = document.getElementById('csModalBackdrop');
+    if (modal) modal.classList.remove('open');
+    document.body.classList.remove('cs-lightbox-docked', 'cs-panel-docked');
     artifactState = { title: title || 'Scratchpad.md', lang: lang || 'text', content: String(content || ''), kind: 'editor', blobUrl: '' };
-    document.getElementById('csArtifactTitle').textContent = artifactState.title;
-    document.getElementById('csArtifactLang').textContent = artifactState.lang.toUpperCase();
+    pushWsHistory({ kind: 'editor', key: `editor:${artifactState.title}`, label: artifactState.title, title: artifactState.title, lang: artifactState.lang, content: artifactState.content });
+    const titleEl = document.getElementById('csArtifactTitle');
+    if (titleEl) titleEl.textContent = artifactState.title;
+    const langEl = document.getElementById('csArtifactLang');
+    if (langEl) langEl.textContent = artifactState.lang.toUpperCase();
     const body = document.getElementById('csArtifactBody');
     body.innerHTML = `<textarea id="csArtifactEditor" class="cs-artifact-editor" spellcheck="false" aria-label="Workspace editor"></textarea>`;
     const ed = document.getElementById('csArtifactEditor');
     ed.value = artifactState.content;
     ed.addEventListener('input', () => { artifactState.content = ed.value; });
     document.getElementById('csArtifactCopyBtn').style.display = '';
+    document.getElementById('csArtifactCopyBtn').textContent = 'Copy';
     document.getElementById('csArtifactDownloadBtn').style.display = '';
+    const extBtn = document.getElementById('csArtifactOpenExtBtn');
+    if (extBtn) extBtn.style.display = 'none';
     document.body.classList.add('cs-artifact-open');
   }
 
-  function openFileArtifact(fileEntry) {
-    const blob = sessionFileBlobs.get(fileEntry.id);
-    document.getElementById('csArtifactTitle').textContent = fileEntry.name;
-    document.getElementById('csArtifactLang').textContent = (fileEntry.ext || 'FILE').toUpperCase();
+  function openExternalInWorkspace(rawUrl, title = '', hintKind = '') {
+    let safeUrl = String(rawUrl || '').trim();
+    if (/^\/\//.test(safeUrl)) safeUrl = 'https:' + safeUrl;
+    if (!/^(https?:\/\/|data:image\/|blob:)/i.test(safeUrl)) return;
+
+    // Close any open modal (e.g. Global Provider Catalog) or docked lightbox so the preview is clearly visible
+    const modal = document.getElementById('csModalBackdrop');
+    if (modal && modal.classList.contains('open')) closeModal();
+    const lb = document.getElementById('cogniVisualLightbox');
+    if (lb && lb.classList.contains('open')) lb.classList.remove('open');
+    document.body.classList.remove('cs-lightbox-docked');
+    closeMobileSidebar();
+
+    // Auto-convert YouTube & Vimeo URLs to official embed URLs so videos play inside the workspace
+    let embedUrl = '';
+    const ytMatch = safeUrl.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
+    const vimeoMatch = safeUrl.match(/vimeo\.com\/(?:video\/)?(\d{6,12})/i);
+    if (ytMatch) embedUrl = `https://www.youtube-nocookie.com/embed/${ytMatch[1]}`;
+    else if (vimeoMatch) embedUrl = `https://player.vimeo.com/video/${vimeoMatch[1]}`;
+
+    const lower = safeUrl.split(/[?#]/)[0].toLowerCase();
+    const isImage = hintKind === 'image' || /^data:image\//i.test(safeUrl) || /\.(png|jpe?g|webp|gif|svg|avif|bmp|ico)$/i.test(lower);
+    const isVideo = Boolean(embedUrl) || hintKind === 'video' || /\.(mp4|webm|mov|m4v|ogv)$/i.test(lower);
+    const isAudio = hintKind === 'audio' || /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(lower);
+    const isPdf = hintKind === 'pdf' || /\.pdf$/i.test(lower);
+
+    let displayTitle = String(title || '').trim();
+    if (!displayTitle) {
+      try { displayTitle = new URL(safeUrl).hostname.replace(/^www\./, ''); } catch (e) { displayTitle = 'External Preview'; }
+    }
+
+    const kindLabel = isImage ? 'IMAGE' : (isVideo ? 'VIDEO' : (isAudio ? 'AUDIO' : (isPdf ? 'PDF' : 'WEB')));
+    artifactState = {
+      title: displayTitle,
+      lang: kindLabel.toLowerCase(),
+      content: /^https?:\/\//i.test(safeUrl) ? safeUrl : '',
+      kind: 'external',
+      blobUrl: /^https?:\/\//i.test(safeUrl) ? '' : safeUrl,
+      externalUrl: /^https?:\/\//i.test(safeUrl) ? safeUrl : '',
+    };
+
+    const titleEl = document.getElementById('csArtifactTitle');
+    if (titleEl) titleEl.textContent = displayTitle;
+    const langEl = document.getElementById('csArtifactLang');
+    if (langEl) langEl.textContent = kindLabel;
+
+    const copyBtn = document.getElementById('csArtifactCopyBtn');
+    const dlBtn = document.getElementById('csArtifactDownloadBtn');
+    const extBtn = document.getElementById('csArtifactOpenExtBtn');
+    if (copyBtn) {
+      copyBtn.style.display = /^https?:\/\//i.test(safeUrl) ? '' : 'none';
+      copyBtn.textContent = /^https?:\/\//i.test(safeUrl) ? 'Copy URL' : 'Copy';
+    }
+    if (dlBtn) dlBtn.style.display = isImage ? '' : 'none';
+    if (extBtn) {
+      if (/^https?:\/\//i.test(safeUrl)) {
+        extBtn.href = safeUrl;
+        extBtn.style.display = '';
+      } else {
+        extBtn.style.display = 'none';
+      }
+    }
+
     const body = document.getElementById('csArtifactBody');
+
+    if (isImage) {
+      body.innerHTML = `<div class="cs-ext-media-wrap"><img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(displayTitle)}" class="cs-artifact-preview-img" /></div>`;
+    } else if (embedUrl) {
+      body.innerHTML = `<iframe src="${escapeHtml(embedUrl)}" title="${escapeHtml(displayTitle)}" class="cs-ext-frame" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+    } else if (isVideo) {
+      body.innerHTML = `<div class="cs-ext-media-wrap"><video src="${escapeHtml(safeUrl)}" controls playsinline></video></div>`;
+    } else if (isAudio) {
+      body.innerHTML = `<div class="cs-ext-media-wrap"><audio src="${escapeHtml(safeUrl)}" controls></audio></div>`;
+    } else {
+      body.innerHTML = `<iframe src="${escapeHtml(safeUrl)}" title="${escapeHtml(displayTitle)}" class="cs-ext-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe>`;
+    }
+    document.body.classList.add('cs-artifact-open');
+    const navLabel = /^https?:\/\//i.test(safeUrl) ? safeUrl : displayTitle;
+    pushWsHistory({ kind: 'external', key: `ext:${safeUrl}`, label: navLabel, url: safeUrl, title: displayTitle, hintKind });
+  }
+
+  window.openExternalInWorkspace = openExternalInWorkspace;
+
+  function openFileArtifact(fileEntry) {
+    stopProviderAutoRefresh();
+    providerModalGeneration++;
+    const lb = document.getElementById('cogniVisualLightbox');
+    if (lb) lb.classList.remove('open');
+    const modal = document.getElementById('csModalBackdrop');
+    if (modal) modal.classList.remove('open');
+    document.body.classList.remove('cs-lightbox-docked', 'cs-panel-docked');
+    const blob = sessionFileBlobs.get(fileEntry.id);
+    const titleEl = document.getElementById('csArtifactTitle');
+    if (titleEl) titleEl.textContent = fileEntry.name;
+    const langEl = document.getElementById('csArtifactLang');
+    if (langEl) langEl.textContent = (fileEntry.ext || 'FILE').toUpperCase();
+    const body = document.getElementById('csArtifactBody');
+    const extBtn = document.getElementById('csArtifactOpenExtBtn');
+    if (extBtn) extBtn.style.display = 'none';
+    const copyBtn = document.getElementById('csArtifactCopyBtn');
+    if (copyBtn) copyBtn.textContent = 'Copy';
     artifactState = { title: fileEntry.name, lang: fileEntry.ext, content: '', kind: 'file', blobUrl: blob?.url || '' };
 
     if (!blob) {
@@ -931,10 +1148,17 @@
       document.getElementById('csArtifactDownloadBtn').style.display = 'none';
     }
     document.body.classList.add('cs-artifact-open');
+    pushWsHistory({ kind: 'file', key: `file:${fileEntry.id || fileEntry.name}`, label: fileEntry.name, fileEntry });
   }
 
   function closeArtifactPanel() {
-    document.body.classList.remove('cs-artifact-open');
+    stopProviderAutoRefresh();
+    providerModalGeneration++;
+    const lb = document.getElementById('cogniVisualLightbox');
+    if (lb) lb.classList.remove('open');
+    const modal = document.getElementById('csModalBackdrop');
+    if (modal) modal.classList.remove('open');
+    document.body.classList.remove('cs-artifact-open', 'cs-lightbox-docked', 'cs-panel-docked');
   }
 
   function initArtifactResizer() {
@@ -961,14 +1185,152 @@
      7. MODALS (Projects, Library, Explore Tools, Settings, Help & Diagnostics)
      ======================================================================== */
   function openModal(title, html) {
+    const panel = document.getElementById('csArtifactPanel');
+    const backdrop = document.getElementById('csModalBackdrop');
+    if (panel && backdrop && backdrop.parentElement !== panel) {
+      panel.appendChild(backdrop);
+    }
+    const lb = document.getElementById('cogniVisualLightbox');
+    if (lb) lb.classList.remove('open');
+    document.body.classList.remove('cs-lightbox-docked');
     document.getElementById('csModalTitle').textContent = title;
     document.getElementById('csModalBody').innerHTML = html;
-    document.getElementById('csModalBackdrop').classList.add('open');
+    if (backdrop) backdrop.classList.add('open');
+    document.body.classList.add('cs-artifact-open', 'cs-panel-docked');
+    const viewMap = {
+      'Chat History': 'history',
+      'Projects': 'projects',
+      'Library & Saved Files': 'library',
+      'Explore Tools': 'tools',
+      'Settings': 'settings',
+      'Help & Diagnostics': 'help',
+      'AI Provider Quota & Recovery Manager': 'providers',
+      'Global AI Provider Catalog': 'catalog',
+    };
+    const mappedView = viewMap[title];
+    if (mappedView) {
+      pushWsHistory({ kind: 'view', key: `view:${mappedView}`, label: title, view: mappedView });
+    } else {
+      pushWsHistory({ kind: 'modal', key: `modal:${title}`, label: title, title, html });
+    }
     closeMobileSidebar();
   }
 
+  function openHistoryModal(filterText = '') {
+    const sessions = loadSessions().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const meta = loadMeta();
+    const q = String(filterText || '').trim().toLowerCase();
+    const filtered = sessions.filter((s) => {
+      if (!q) return true;
+      const t = String(s.title || '').toLowerCase();
+      const turnsTxt = (s.turns || []).map((x) => `${x.user || ''} ${x.bot || ''}`).join(' ').toLowerCase();
+      return t.includes(q) || turnsTxt.includes(q);
+    });
+
+    const groups = {};
+    const order = ['Pinned', 'Today', 'Yesterday', 'Previous 7 Days', 'Previous 30 Days', 'Older'];
+    filtered.forEach((s) => {
+      const pinned = meta.pinnedIds.includes(s.id);
+      const g = getTimeGroup(s.updatedAt, pinned);
+      if (!groups[g]) groups[g] = [];
+      groups[g].push({ ...s, pinned });
+    });
+
+    let listHtml = '';
+    if (!filtered.length) {
+      listHtml = `<div class="cs-recent-empty">${q ? 'No matching conversations.' : 'No saved conversations yet.'}</div>`;
+    } else {
+      order.forEach((lbl) => {
+        const items = groups[lbl];
+        if (!items || !items.length) return;
+        listHtml += `<div class="cs-group-label" style="margin-top:8px;">${lbl}</div>`;
+        listHtml += items.map((s) => {
+          const title = s.title || (s.turns && s.turns[0] && s.turns[0].user) || 'New chat';
+          const turnsCount = Array.isArray(s.turns) ? s.turns.length : 0;
+          const projName = meta.projectMap[s.id] ? ((meta.projects.find((p) => p.id === meta.projectMap[s.id]) || {}).name || '') : '';
+          return `
+            <div class="cs-item-card" data-ws-hist-id="${escapeHtml(s.id)}">
+              <div style="min-width:0;flex:1;cursor:pointer;" class="cs-ws-hist-open">
+                <h4>${s.pinned ? '★ ' : ''}${escapeHtml(title)}</h4>
+                <p>${turnsCount} message${turnsCount === 1 ? '' : 's'}${projName ? ` · 📁 ${escapeHtml(projName)}` : ''}</p>
+              </div>
+              <div class="cs-row" style="gap:4px;flex-shrink:0;">
+                <button type="button" class="cs-sm-btn cs-ws-hist-pin" data-id="${escapeHtml(s.id)}" title="${s.pinned ? 'Unpin' : 'Pin'}">${s.pinned ? 'Unpin' : 'Pin'}</button>
+                <button type="button" class="cs-sm-btn cs-ws-hist-ren" data-id="${escapeHtml(s.id)}" title="Rename">Rename</button>
+                <button type="button" class="cs-sm-btn danger cs-ws-hist-del" data-id="${escapeHtml(s.id)}" title="Delete">×</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      });
+    }
+
+    openModal('Chat History', `
+      <div class="cs-row" style="gap:6px;">
+        <input id="csWsHistSearch" class="cs-input" type="search" placeholder="Search conversations..." value="${escapeHtml(filterText)}" style="flex:1;" />
+        <button type="button" class="cs-sm-btn primary" id="csWsHistNewBtn">+ New Chat</button>
+      </div>
+      <div class="cs-provider-list" style="margin-top:8px;">${listHtml}</div>
+    `);
+
+    const sInput = document.getElementById('csWsHistSearch');
+    if (sInput) {
+      sInput.addEventListener('input', () => {
+        const val = sInput.value;
+        wsNav.restoring = true;
+        openHistoryModal(val);
+        wsNav.restoring = false;
+        const ni = document.getElementById('csWsHistSearch');
+        if (ni) { ni.focus(); ni.setSelectionRange(val.length, val.length); }
+      });
+    }
+    document.getElementById('csWsHistNewBtn')?.addEventListener('click', () => {
+      document.getElementById('csNewChatBtn')?.click();
+    });
+    const body = document.getElementById('csModalBody');
+    body.querySelectorAll('.cs-ws-hist-open').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.closest('[data-ws-hist-id]')?.getAttribute('data-ws-hist-id');
+        if (id) openSessionViaNativeHistory(id, 'open');
+      });
+    });
+    body.querySelectorAll('.cs-ws-hist-pin').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id');
+        const m = loadMeta();
+        if (m.pinnedIds.includes(id)) m.pinnedIds = m.pinnedIds.filter((x) => x !== id);
+        else m.pinnedIds.unshift(id);
+        saveMeta(m);
+        renderSidebarHistory(true);
+        wsNav.restoring = true;
+        openHistoryModal(sInput?.value || '');
+        wsNav.restoring = false;
+      });
+    });
+    body.querySelectorAll('.cs-ws-hist-ren').forEach((btn) => {
+      btn.addEventListener('click', () => renameSavedChat(btn.getAttribute('data-id')));
+    });
+    body.querySelectorAll('.cs-ws-hist-del').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id');
+        openSessionViaNativeHistory(id, 'delete');
+        setTimeout(() => {
+          wsNav.restoring = true;
+          openHistoryModal(sInput?.value || '');
+          wsNav.restoring = false;
+        }, 120);
+      });
+    });
+  }
+
   function closeModal() {
-    document.getElementById('csModalBackdrop').classList.remove('open');
+    stopProviderAutoRefresh();
+    providerModalGeneration++;
+    const backdrop = document.getElementById('csModalBackdrop');
+    if (backdrop) backdrop.classList.remove('open');
+    if (document.body.classList.contains('cs-panel-docked')) {
+      document.body.classList.remove('cs-panel-docked', 'cs-artifact-open');
+    }
   }
 
   function openProjectsModal() {
@@ -1140,8 +1502,417 @@
     });
   }
 
+  let providerAutoRefreshTimer = null;
+  let providerModalGeneration = 0;
+
+  function stopProviderAutoRefresh() {
+    if (providerAutoRefreshTimer) {
+      clearTimeout(providerAutoRefreshTimer);
+      providerAutoRefreshTimer = null;
+    }
+  }
+
+  async function fetchLiveProviderSnapshot() {
+    try {
+      const r = await fetch('/api/providers', { cache: 'no-store' });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && Array.isArray(d.providers)) return d;
+      }
+    } catch (e) { }
+    await checkBackendHealth();
+    return cachedHealth && cachedHealth.providerRouter ? cachedHealth.providerRouter : null;
+  }
+
+  async function openProvidersModal(isRefresh = false) {
+    stopProviderAutoRefresh();
+    const myGen = ++providerModalGeneration;
+    const snap = await fetchLiveProviderSnapshot();
+    // If the user closed the modal or navigated to Global Catalog while fetching, discard stale render
+    if (myGen !== providerModalGeneration) return;
+    if (isRefresh) {
+      const backdrop = document.getElementById('csModalBackdrop');
+      const title = document.getElementById('csModalTitle')?.textContent || '';
+      if (!backdrop || !backdrop.classList.contains('open') || !/Provider Quota/i.test(title)) return;
+    }
+    const providers = snap && Array.isArray(snap.providers) ? snap.providers : [];
+    const policy = (snap && snap.policy) || {};
+    const alerts = (snap && Array.isArray(snap.alerts)) ? snap.alerts : [];
+    const activeId = snap && snap.activeProviderId ? snap.activeProviderId : 'none yet';
+
+    const stateLabel = {
+      available: 'Available',
+      recovering: 'Recovering',
+      rate_limited: 'Rate Limited',
+      quota_exhausted: 'Quota Exhausted',
+      budget_exceeded: 'Budget Exceeded',
+      temporarily_unavailable: 'Temp Unavailable',
+      auth_required: 'Auth Required',
+      endpoint_not_found: 'Endpoint Missing (404)',
+      invalid_model: 'Invalid Model',
+      disabled: 'Disabled',
+    };
+
+    const byId = {};
+    providers.forEach((p) => { byId[p.id] = p; });
+    const coreIds = new Set(['gemini', 'openai', 'anthropic', 'ollama', 'cognisphereStream']);
+    const visibleProviders = providers.filter((p) => coreIds.has(p.id) || p.configured);
+    const flowOrder = (Array.isArray(snap && snap.routingOrder) && snap.routingOrder.length
+      ? snap.routingOrder
+      : providers.map((p) => p.id)
+    ).filter((id) => byId[id] && (coreIds.has(id) || byId[id].configured));
+    const shortName = {
+      gemini: 'Gemini',
+      openai: 'OpenAI',
+      anthropic: 'Anthropic',
+      ollama: 'Ollama',
+      groq: 'Groq',
+      openrouter: 'OpenRouter',
+      mistral: 'Mistral',
+      nvidia: 'NVIDIA NIM',
+      zhipu: 'Z.AI GLM',
+      requesty: 'Requesty',
+      ovhcloud: 'OVHcloud',
+      scaleway: 'Scaleway',
+      cognisphereStream: 'Search Stream',
+    };
+    const flowHtml = flowOrder.length
+      ? `<div class="cs-prov-flow" aria-label="Provider failover chain">
+          ${flowOrder.map((id, i) => {
+            const p = byId[id];
+            if (!p) return '';
+            let cls = '';
+            if (p.adminDisabled || !p.configured) cls = '';
+            else if (p.connectionStatus === 'verified' && p.eligible) cls = 'is-verified';
+            else if (['auth_required', 'quota_exhausted', 'endpoint_not_found', 'invalid_model', 'budget_exceeded'].includes(p.state)) cls = 'is-error';
+            else if (['rate_limited', 'temporarily_unavailable'].includes(p.state)) cls = 'is-warn';
+            else cls = 'is-configured';
+            const tag = p.adminDisabled ? ' (off)' : (!p.configured ? '' : (p.connectionStatus === 'verified' ? ' ✓' : ''));
+            const arrow = i < flowOrder.length - 1 ? '<span class="cs-flow-arrow">→</span>' : '';
+            return `<span class="cs-flow-node ${cls}" title="${escapeHtml(p.label)} · ${escapeHtml(stateLabel[p.state] || p.state)}">${escapeHtml(shortName[id] || p.label)}${tag}</span>${arrow}`;
+          }).join('')}
+        </div>`
+      : '';
+
+    const rowsHtml = visibleProviders.length
+      ? visibleProviders.map((p) => {
+        const u = p.usage || {};
+        const b = p.budget || {};
+        let usageLine = 'Tokens: Not reported by provider';
+        if (u.source === 'confirmed' && u.confirmedTotalTokens !== null) {
+          usageLine = `Tokens (confirmed): ${u.confirmedTotalTokens} total (in ${u.confirmedPromptTokens ?? 0} / out ${u.confirmedCompletionTokens ?? 0})`;
+        } else if (u.source === 'estimated') {
+          usageLine = `Tokens (estimated only): ~${(u.estimatedPromptTokens || 0) + (u.estimatedCompletionTokens || 0)} (not officially reported)`;
+        }
+        const costLine = u.pricingConfigured
+          ? `Cost (configured pricing): $${Number(u.dailyCostUsd || 0).toFixed(4)} today · $${Number(u.monthlyCostUsd || 0).toFixed(4)} month`
+          : '';
+        const rlLine = u.rateLimitInfo
+          ? `Official rate limit: ${u.rateLimitInfo.remainingRequests ?? '?'}/${u.rateLimitInfo.limitRequests ?? '?'} req remaining`
+          : '';
+        const keyText = p.requiresApiKey
+          ? `API key (${p.envKeyName || 'server env'})`
+          : (p.envKeyName ? `Self-hosted / URL (${p.envKeyName})` : 'No API key required');
+        const cooldownText = p.cooldownRemainingSec > 0
+          ? `Cooldown: ${p.cooldownRemainingSec}s${p.retryAfterConfirmed ? ' (Retry-After)' : ' (recheck backoff)'} · Next retry: ${new Date(p.nextEligibleRetryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+          : '';
+        const lastOk = p.lastSuccessAt
+          ? `${new Date(p.lastSuccessAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}${p.lastLatencyMs !== null ? ` (${p.lastLatencyMs}ms)` : ''}`
+          : 'No requests yet';
+        const dailyText = b.dailyRequestLimit
+          ? `${u.dailyRequests ?? 0}/${b.dailyRequestLimit} today`
+          : `${u.dailyRequests ?? 0} today`;
+        const monthlyText = b.monthlyRequestLimit
+          ? `${u.monthlyRequests ?? 0}/${b.monthlyRequestLimit} month`
+          : `${u.monthlyRequests ?? 0} month`;
+        const dailyPct = b.dailyRequestLimit ? Math.min(100, Math.round(((u.dailyRequests || 0) / b.dailyRequestLimit) * 100)) : 0;
+        const connLabels = {
+          verified: 'Verified',
+          configured_unverified: 'Configured (Unverified)',
+          verifying: 'Verifying...',
+          verification_failed: 'Verification Failed',
+          not_configured: 'Not Configured',
+        };
+        const connText = connLabels[p.connectionStatus] || (p.verifiedConnection ? 'Verified' : (p.configured ? 'Configured (Unverified)' : 'Not Configured'));
+        const lastVerifiedText = p.verifiedAt
+          ? new Date(p.verifiedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+          : 'Not verified yet';
+        const errDetail = p.lastErrorKind
+          ? `${p.lastErrorKind}${p.lastErrorReason && p.lastErrorReason !== p.lastErrorKind ? ` (${p.lastErrorReason})` : ''}`
+          : '';
+        const lastFailText = p.lastErrorAt
+          ? `${new Date(p.lastErrorAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}${errDetail ? ` — ${errDetail}` : ''}`
+          : '';
+        const rateText = p.successRatePct !== null && p.successRatePct !== undefined
+          ? `${p.successRatePct}% ok (${p.totalSuccesses ?? 0}/${(p.totalSuccesses ?? 0) + (p.totalFailures ?? 0)})`
+          : 'No completed calls';
+        const roleBadge = p.role === 'primary'
+          ? '<span class="cs-prov-pill role-primary" style="margin-left:4px;">Primary</span>'
+          : (p.role === 'secondary'
+            ? '<span class="cs-prov-pill role-secondary" style="margin-left:4px;">Secondary</span>'
+            : '<span class="cs-prov-pill" style="margin-left:4px;">Backup</span>');
+        const isCurrent = snap && snap.activeProviderId === p.id;
+        return `
+          <div class="cs-provider-card ${isCurrent ? 'is-active' : ''}" data-provider-card="${escapeHtml(p.id)}">
+            <div class="cs-provider-top">
+              <div>
+                <strong>${escapeHtml(p.label)}</strong>
+                ${roleBadge}
+                <span class="cs-prov-pill" style="margin-left:4px;">P${escapeHtml(p.priority)}</span>
+                ${p.freeTier ? '<span class="cs-prov-pill st-available" style="margin-left:4px;">Free Tier</span>' : ''}
+                ${isCurrent ? '<span class="cs-prov-pill active" style="margin-left:4px;">Last Active</span>' : ''}
+                <div class="cs-provider-model">${escapeHtml(p.model || 'default')} · <span class="cs-prov-conn-label">${escapeHtml(connText)}</span>${p.adminDisabled ? ' · Disabled by admin' : ''}</div>
+              </div>
+              <div class="cs-row" style="gap:5px;flex-wrap:nowrap;">
+                ${p.configured ? `<button type="button" class="cs-sm-btn cs-prov-toggle-btn" data-toggle-provider="${escapeHtml(p.id)}" data-disabled="${p.adminDisabled ? '1' : '0'}">${p.adminDisabled ? 'Enable' : 'Disable'}</button>` : ''}
+                ${p.configured ? `<button type="button" class="cs-sm-btn cs-prov-verify-btn" data-verify-provider="${escapeHtml(p.id)}">Verify</button>` : ''}
+                <span class="cs-prov-pill st-${escapeHtml(p.state)}">${escapeHtml(stateLabel[p.state] || p.state)}</span>
+              </div>
+            </div>
+            <div class="cs-provider-meta">
+              <span>${escapeHtml(keyText)} · Requests: ${escapeHtml(dailyText)} · ${escapeHtml(monthlyText)} · ${escapeHtml(rateText)}</span>
+              ${b.dailyRequestLimit ? `<div class="cs-budget-bar"><div class="cs-budget-fill ${dailyPct >= 90 ? 'crit' : (dailyPct >= 75 ? 'warn' : '')}" style="width:${dailyPct}%;"></div></div>` : ''}
+              <span>Last verified: ${escapeHtml(lastVerifiedText)} · Last success: ${escapeHtml(lastOk)}</span>
+              ${lastFailText ? `<span style="color:#fecaca;">Last failure: ${escapeHtml(lastFailText)}</span>` : ''}
+              <span>${escapeHtml(usageLine)}</span>
+              ${costLine ? `<span>${escapeHtml(costLine)}</span>` : ''}
+              ${rlLine ? `<span>${escapeHtml(rlLine)}</span>` : ''}
+              ${cooldownText ? `<span style="color:#fde68a;">${escapeHtml(cooldownText)}</span>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('')
+      : '<div class="cs-recent-empty">Live provider telemetry unavailable (backend offline or still connecting).</div>';
+
+    const alertsHtml = alerts.length
+      ? `<div class="cs-item-card" style="flex-direction:column;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;width:100%;">
+            <h4>Recent Alerts (${alerts.length})</h4>
+            <button type="button" class="cs-sm-btn" id="csProvClearAlertsBtn">Clear</button>
+          </div>
+          <div class="cs-alerts-list">${alerts.slice(0, 6).map((a) => `<div class="cs-alert-row ${escapeHtml(a.level)}">${escapeHtml(a.message)}</div>`).join('')}</div>
+        </div>`
+      : '';
+
+    const primaryOpts = ['<option value="">Auto</option>']
+      .concat(visibleProviders.map((p) => `<option value="${escapeHtml(p.id)}" ${policy.primaryProvider === p.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`))
+      .join('');
+    const secondaryOpts = ['<option value="">None</option>']
+      .concat(visibleProviders.map((p) => `<option value="${escapeHtml(p.id)}" ${policy.secondaryProvider === p.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`))
+      .join('');
+
+    const paidGuardText = policy.allowPaidProviders === false ? 'Free-only guard ON' : 'Paid allowed';
+    openModal('AI Provider Quota & Recovery Manager', `
+      <div class="cs-row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+        <span style="font-size:12.5px;color:var(--cs-muted);">
+          Connected: <strong style="color:#fff;">${snap ? snap.connectedCount : 0}</strong> ·
+          Eligible: <strong style="color:#fff;">${snap ? snap.availableCount : 0}</strong> ·
+          Last active: <strong style="color:#fff;">${escapeHtml(activeId)}</strong> ·
+          Failover: <strong style="color:#fff;">${policy.allowFailover === false ? 'Off' : 'On'}</strong> ·
+          <strong style="color:${policy.allowPaidProviders === false ? '#86efac' : '#fde68a'};">${paidGuardText}</strong>
+        </span>
+        <div class="cs-row" style="gap:6px;">
+          <button type="button" class="cs-sm-btn" id="csProvCatalogBtn">Global Catalog</button>
+          <button type="button" class="cs-sm-btn primary" id="csProvRefreshBtn">Refresh Now</button>
+        </div>
+      </div>
+      ${flowHtml}
+      <div class="cs-item-card" style="flex-direction:column;gap:8px;">
+        <div class="cs-row" style="justify-content:space-between;width:100%;flex-wrap:wrap;gap:8px;">
+          <label style="font-size:12px;color:#cbd5e1;display:flex;align-items:center;gap:6px;">
+            Primary:
+            <select id="csPolPrimary" class="cs-select" style="width:145px;padding:4px 8px;">${primaryOpts}</select>
+          </label>
+          <label style="font-size:12px;color:#cbd5e1;display:flex;align-items:center;gap:6px;">
+            Secondary:
+            <select id="csPolSecondary" class="cs-select" style="width:145px;padding:4px 8px;">${secondaryOpts}</select>
+          </label>
+          <label style="font-size:12px;color:#cbd5e1;display:flex;align-items:center;gap:6px;">
+            Max retries:
+            <input id="csPolRetries" type="number" min="0" max="5" class="cs-input" style="width:54px;padding:4px 6px;" value="${escapeHtml(policy.maxRetriesPerRecoverable ?? 1)}" />
+          </label>
+          <label style="font-size:12px;color:#cbd5e1;display:flex;align-items:center;gap:5px;cursor:pointer;">
+            <input id="csPolFailover" type="checkbox" ${policy.allowFailover === false ? '' : 'checked'} />
+            Auto failover
+          </label>
+          <label style="font-size:12px;color:#cbd5e1;display:flex;align-items:center;gap:5px;cursor:pointer;">
+            <input id="csPolFreeTier" type="checkbox" ${policy.preferFreeTier ? 'checked' : ''} />
+            Prefer free tier
+          </label>
+          <button type="button" class="cs-sm-btn primary" id="csPolSaveBtn">Save Policy</button>
+        </div>
+      </div>
+      <div class="cs-artifact-note">API keys stay strictly server-side in environment variables. Quotas are never combined across providers, and token counts distinguish <strong>confirmed</strong> API usage from estimates.</div>
+      ${alertsHtml}
+      <div class="cs-provider-list">${rowsHtml}</div>
+    `);
+
+    document.getElementById('csProvRefreshBtn')?.addEventListener('click', () => openProvidersModal(true));
+    document.getElementById('csProvCatalogBtn')?.addEventListener('click', () => openProviderCatalogView('ALL'));
+    document.getElementById('csModalBody').querySelectorAll('.cs-prov-toggle-btn[data-toggle-provider]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pid = btn.getAttribute('data-toggle-provider');
+        const currentlyDisabled = btn.getAttribute('data-disabled') === '1';
+        const curList = Array.isArray(policy.disabledProviders) ? [...policy.disabledProviders] : [];
+        const nextList = currentlyDisabled
+          ? curList.filter((id) => id !== pid)
+          : [...new Set([...curList, pid])];
+        try {
+          const r = await fetch('/api/providers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'configure', policy: { disabledProviders: nextList } }),
+          });
+          if (r.ok) showToast(`${pid} ${currentlyDisabled ? 'enabled' : 'disabled'}`);
+        } catch (e) {
+          showToast('Backend offline');
+        }
+        openProvidersModal(true);
+      });
+    });
+    document.getElementById('csModalBody').querySelectorAll('.cs-prov-verify-btn[data-verify-provider]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pid = btn.getAttribute('data-verify-provider');
+        btn.disabled = true;
+        btn.textContent = 'Verifying...';
+        const card = btn.closest('[data-provider-card]');
+        const connEl = card ? card.querySelector('.cs-prov-conn-label') : null;
+        if (connEl) connEl.textContent = 'Verifying...';
+        try {
+          const r = await fetch('/api/providers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'verify', provider: pid }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (r.ok && d.ok) showToast(`${pid} verified (${d.model || 'ok'})`);
+          else showToast(`${pid} failed: ${d.error || 'unavailable'}`);
+        } catch (e) {
+          showToast('Verification request failed');
+        }
+        openProvidersModal(true);
+      });
+    });
+    document.getElementById('csProvClearAlertsBtn')?.addEventListener('click', async () => {
+      try {
+        await fetch('/api/providers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'clear_alerts' }),
+        });
+      } catch (e) { }
+      openProvidersModal(true);
+    });
+    document.getElementById('csPolSaveBtn')?.addEventListener('click', async () => {
+      const primaryProvider = document.getElementById('csPolPrimary')?.value || null;
+      const secondaryProvider = document.getElementById('csPolSecondary')?.value || null;
+      const maxRetriesPerRecoverable = Number(document.getElementById('csPolRetries')?.value ?? 1);
+      const allowFailover = Boolean(document.getElementById('csPolFailover')?.checked);
+      const preferFreeTier = Boolean(document.getElementById('csPolFreeTier')?.checked);
+      try {
+        const r = await fetch('/api/providers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'configure', policy: { primaryProvider, secondaryProvider, maxRetriesPerRecoverable, allowFailover, preferFreeTier } }),
+        });
+        if (r.ok) showToast('Routing policy updated');
+        else showToast('Could not update policy');
+      } catch (e) {
+        showToast('Backend offline');
+      }
+      openProvidersModal(true);
+    });
+
+    // Non-stacking 15s auto-refresh that pauses while user hovers/interacts with controls
+    const scheduleNextRefresh = () => {
+      stopProviderAutoRefresh();
+      providerAutoRefreshTimer = setTimeout(() => {
+        const backdrop = document.getElementById('csModalBackdrop');
+        const title = document.getElementById('csModalTitle')?.textContent || '';
+        if (!backdrop || !backdrop.classList.contains('open') || !/Provider Quota/i.test(title)) {
+          stopProviderAutoRefresh();
+          return;
+        }
+        const modalEl = backdrop.querySelector('.cs-modal');
+        if (modalEl && (modalEl.matches(':hover') || modalEl.contains(document.activeElement))) {
+          scheduleNextRefresh();
+          return;
+        }
+        openProvidersModal(true);
+      }, 15000);
+    };
+    scheduleNextRefresh();
+  }
+
+  async function openProviderCatalogView(selectedCat = 'ALL') {
+    stopProviderAutoRefresh();
+    providerModalGeneration++;
+    let data = null;
+    try {
+      const qs = selectedCat && selectedCat !== 'ALL' ? `&category=${encodeURIComponent(selectedCat)}` : '';
+      const r = await fetch(`/api/providers?catalog=1${qs}`, { cache: 'no-store' });
+      if (r.ok) data = await r.json();
+    } catch (e) { }
+    if (!data || !Array.isArray(data.providers)) {
+      openModal('Global AI Provider Catalog', '<div class="cs-recent-empty">Catalog unavailable (backend offline).</div>');
+      return;
+    }
+    const counts = data.countsByCategory || {};
+    const labels = data.categoryLabels || {};
+    const chips = ['ALL', 'A', 'B', 'C', 'D', 'E', 'F', 'G'].map((c) => {
+      const label = c === 'ALL' ? `All (${data.totalProviders})` : `${c}: ${counts[c] || 0}`;
+      const active = selectedCat === c ? 'primary' : '';
+      return `<button type="button" class="cs-sm-btn ${active} cs-cat-chip" data-cat="${c}" title="${escapeHtml(labels[c] || 'All providers')}">${escapeHtml(label)}</button>`;
+    }).join('');
+    const rows = data.providers.map((p) => {
+      const cardTxt = p.creditCardRequired === true ? 'Card req.' : (p.creditCardRequired === false ? 'No card' : 'Unverified');
+      const statusBadge = p.configured
+        ? '<span class="cs-prov-pill st-available">Configured</span>'
+        : (p.adapterReady ? '<span class="cs-prov-pill">Adapter Ready</span>' : '<span class="cs-prov-pill st-disabled">Catalog Only</span>');
+      return `
+        <div class="cs-catalog-row">
+          <div class="cs-catalog-head">
+            <div>
+              <strong>${escapeHtml(p.name)}</strong>
+              <span class="cs-prov-pill cat-${escapeHtml(p.category)}" style="margin-left:5px;">${escapeHtml(p.category)} · ${escapeHtml(p.categoryLabel || '')}</span>
+              ${statusBadge}
+            </div>
+            <div class="cs-row" style="gap:6px;font-size:11px;">
+              <a href="${escapeHtml(p.docsUrl)}" rel="noopener noreferrer" style="color:#7dd3fc;">Docs</a>
+              <a href="${escapeHtml(p.pricingUrl)}" rel="noopener noreferrer" style="color:#86efac;">Pricing</a>
+            </div>
+          </div>
+          <div class="cs-provider-meta">
+            <span>Quota: ${escapeHtml(p.freeQuota)}</span>
+            <span>${escapeHtml(cardTxt)} · India: ${escapeHtml(p.indiaAvailable)} · Caps: ${escapeHtml((p.capabilities || []).join(', '))}${p.envKey ? ` · Env: <code>${escapeHtml(p.envKey)}</code>` : ''}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    openModal('Global AI Provider Catalog', `
+      <div class="cs-row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+        <span style="font-size:12px;color:var(--cs-muted);">
+          Verified: <strong style="color:#fff;">${escapeHtml(data.verifiedDate)}</strong>${data.stale ? ' <strong style="color:#fde68a;">(stale — reverify!)</strong>' : ''} ·
+          Total: <strong style="color:#fff;">${escapeHtml(data.totalProviders)}</strong> ·
+          Adapter-ready: <strong style="color:#fff;">${escapeHtml(data.adapterReadyCount)}</strong> ·
+          ALLOW_PAID_PROVIDERS: <strong style="color:${data.allowPaidProviders ? '#fde68a' : '#86efac'};">${data.allowPaidProviders ? 'true' : 'false'}</strong>
+        </span>
+        <button type="button" class="cs-sm-btn" id="csCatBackBtn">← Back to Dashboard</button>
+      </div>
+      <div class="cs-row" style="flex-wrap:wrap;gap:5px;">${chips}</div>
+      <div class="cs-artifact-note">A = Permanent free · B = Limited free · C = Trial credits · D = Local OSS · E = Paid only · F = Discontinued · G = Unverified. Pricing/terms change often — reverify before enabling.</div>
+      <div class="cs-provider-list">${rows}</div>
+    `);
+    document.getElementById('csCatBackBtn')?.addEventListener('click', () => openProvidersModal());
+    document.getElementById('csModalBody').querySelectorAll('.cs-cat-chip').forEach((btn) => {
+      btn.addEventListener('click', () => openProviderCatalogView(btn.getAttribute('data-cat')));
+    });
+  }
+
   function openToolsModal() {
     const tools = [
+      { title: 'AI Providers', desc: 'Live multi-AI router health, models, failover & cooldown status', run: () => openProvidersModal() },
       { title: 'Deep Research', desc: 'OpenAlex, arXiv, Wikipedia & endoflife.date with sources', run: () => submitPrompt('Research the latest stable Python and Node.js versions with verified sources') },
       { title: 'Math & Graphing', desc: 'Quadratic solver, calculus, trig & inline SVG plots', run: () => submitPrompt('Solve x^2 - 5x + 6 = 0 step by step and show the plot') },
       { title: 'Code Workspace', desc: 'Open split editor scratchpad with Copy & Download', run: () => openEditorArtifact('playground.py', 'python', '# Write or paste code here\nprint("Hello, CogniSphere AI!")\n') },
@@ -1209,7 +1980,10 @@
           <strong>Backend status</strong>
           <span>Chat: ${escapeHtml(providers)} · Search: ${escapeHtml(search)} · SQLite: ${caps.sqliteMemory ? 'active' : 'fallback'}</span>
         </div>
-        <button type="button" class="cs-sm-btn" id="csSetRefreshHealth">Refresh</button>
+        <div class="cs-row">
+          <button type="button" class="cs-sm-btn primary" id="csSetOpenProviders">AI Providers</button>
+          <button type="button" class="cs-sm-btn" id="csSetRefreshHealth">Refresh</button>
+        </div>
       </div>
       <div class="cs-row" style="justify-content:space-between;padding-top:6px;">
         <button type="button" class="cs-sm-btn" id="csExportAllJson">Export All Chats (JSON)</button>
@@ -1221,6 +1995,10 @@
     document.getElementById('csSetCompact')?.addEventListener('change', (e) => saveSettings({ ...loadSettings(), compact: e.target.checked }));
     document.getElementById('csSetMotion')?.addEventListener('change', (e) => saveSettings({ ...loadSettings(), reduceMotion: e.target.checked }));
     document.getElementById('csSetEnter')?.addEventListener('change', (e) => saveSettings({ ...loadSettings(), enterToSend: e.target.checked }));
+    document.getElementById('csSetOpenProviders')?.addEventListener('click', async () => {
+      await checkBackendHealth();
+      openProvidersModal();
+    });
     document.getElementById('csSetRefreshHealth')?.addEventListener('click', async () => {
       await checkBackendHealth();
       openSettingsModal();
@@ -1246,14 +2024,19 @@
       <div class="cs-item-card" style="flex-direction:column;gap:6px;">
         <h4>Capabilities &amp; Honest Notes</h4>
         <p><strong>Built-in &amp; active:</strong> Chat, math/KaTeX, SVG diagrams, SQLite memory, PDF/DOCX/PPTX/XLSX/TXT parsing, web search (open APIs), deep research, autonomous agent planning.<br>
-        <strong>Optional (.env keys):</strong> Gemini, OpenAI, Ollama, Brave, Serper, Bing, SearXNG, Unsplash, Pexels.</p>
+        <strong>Optional (.env keys):</strong> Gemini, OpenAI, Anthropic, Ollama, Brave, Serper, Bing, SearXNG, Unsplash, Pexels.</p>
       </div>
       <div class="cs-row">
         <button type="button" class="cs-sm-btn primary" id="csRunProbeBtn">Run Safe Backend Probe</button>
+        <button type="button" class="cs-sm-btn" id="csHelpProvidersBtn">AI Providers Dashboard</button>
       </div>
       <pre id="csProbePre" class="cs-probe-pre" style="display:none;"></pre>
     `);
 
+    document.getElementById('csHelpProvidersBtn')?.addEventListener('click', async () => {
+      await checkBackendHealth();
+      openProvidersModal();
+    });
     document.getElementById('csRunProbeBtn')?.addEventListener('click', async () => {
       const pre = document.getElementById('csProbePre');
       pre.style.display = 'block';
@@ -1363,7 +2146,10 @@
     document.getElementById('csProjectsBtn').addEventListener('click', openProjectsModal);
     document.getElementById('csLibraryBtn').addEventListener('click', openLibraryModal);
     document.getElementById('csMemoryBtn').addEventListener('click', () => triggerMenuAction('memory-center'));
-    document.getElementById('csHistoryBtn').addEventListener('click', () => triggerMenuAction('history'));
+    document.getElementById('csHistoryBtn').addEventListener('click', () => openHistoryModal(''));
+    document.getElementById('csWsBackBtn')?.addEventListener('click', () => navigateWsHistory(-1));
+    document.getElementById('csWsForwardBtn')?.addEventListener('click', () => navigateWsHistory(1));
+    document.getElementById('csWsTopCloseBtn')?.addEventListener('click', closeArtifactPanel);
     document.getElementById('csToolsBtn').addEventListener('click', openToolsModal);
     document.getElementById('csSettingsBtn').addEventListener('click', openSettingsModal);
     document.getElementById('csHelpBtn').addEventListener('click', openHelpModal);
@@ -1400,7 +2186,7 @@
     });
 
     // Artifact panel controls
-    document.getElementById('csArtifactCloseBtn').addEventListener('click', closeArtifactPanel);
+    document.getElementById('csArtifactCloseBtn')?.addEventListener('click', closeArtifactPanel);
     document.getElementById('csArtifactCopyBtn').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(artifactState.content || '');
@@ -1410,10 +2196,12 @@
       }
     });
     document.getElementById('csArtifactDownloadBtn').addEventListener('click', () => {
-      if (artifactState.kind === 'file' && artifactState.blobUrl) {
+      if ((artifactState.kind === 'file' || artifactState.kind === 'external') && (artifactState.blobUrl || artifactState.externalUrl)) {
         const a = document.createElement('a');
-        a.href = artifactState.blobUrl;
-        a.download = artifactState.title;
+        a.href = artifactState.blobUrl || artifactState.externalUrl;
+        a.download = artifactState.title || 'preview';
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
         a.click();
         return;
       }
@@ -1436,11 +2224,38 @@
   initArtifactResizer();
 
   let mountRetries = 0;
+  function replaceLegacyChatImagesWithLinks() {
+    const chatBody = document.getElementById('cogniAiChatBody');
+    if (!chatBody) return;
+    chatBody.querySelectorAll('.cogni-visual-img-card').forEach((card) => {
+      const url = (card.getAttribute('data-full-src') || card.getAttribute('data-source-url') || card.querySelector('img')?.src || '').trim();
+      const caption = (card.getAttribute('data-caption') || card.getAttribute('title') || 'View image').trim();
+      if (/^https?:\/\//i.test(url)) {
+        const row = document.createElement('div');
+        row.style.cssText = 'margin:4px 0;font-size:13px;';
+        const a = document.createElement('a');
+        a.href = url;
+        a.rel = 'noopener noreferrer';
+        a.style.cssText = 'color:#38bdf8;text-decoration:underline;';
+        a.textContent = `View image: ${caption} ↗`;
+        row.appendChild(a);
+        card.replaceWith(row);
+      } else {
+        card.remove();
+      }
+    });
+    // Also clean empty legacy carousels
+    chatBody.querySelectorAll('.cogni-visual-carousel').forEach((car) => {
+      if (!car.children.length) car.remove();
+    });
+  }
+
   function ensureMounted() {
     lockCloseApi();
     enhanceMountedUI();
     renderSidebarHistory();
     enhanceCodeCards();
+    replaceLegacyChatImagesWithLinks();
     syncExternalTabState();
     syncStopButton();
     const ready = Boolean(
@@ -1485,6 +2300,7 @@
       syncExternalTabState();
       renderSidebarHistory();
       enhanceCodeCards();
+      replaceLegacyChatImagesWithLinks();
       syncStopButton();
       scrubPortfolioUiLabels();
     }, 180);

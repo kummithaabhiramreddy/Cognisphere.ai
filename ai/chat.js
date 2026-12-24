@@ -1,219 +1,658 @@
-// Serverless multi-provider AI router: POST /api/chat
-// Body: { system: string, messages: [{ role: "user" | "assistant", content: string }] }
-// Returns: { text: string } (never exposes which upstream model or provider answered)
-//
-// Configure in environment variables (never exposed in client HTML/JS):
-//   GEMINI_API_KEY, GEMINI_MODEL   (default: gemini-2.5-flash)
-//   OPENAI_API_KEY, OPENAI_MODEL   (default: gpt-4o-mini)
-//   ALLOWED_ORIGIN                 (default: *)
+'use strict';
 
-const CogniCore = require("./cogni-core.js");
+/**
+ * Serverless Smart Multi-AI Provider Router endpoint: POST /api/chat
+ * Powered by ai/provider-router.js (Upgrade 1)
+ *
+ * Body: { system: string, messages: [{ role: "user" | "assistant", content: string }], attachments?, stream?, requestId? }
+ * Returns: { text, provider?, model?, usage?, requestId?, snapshot? } (or SSE stream with safe stream_reset)
+ *
+ * Server-side env vars (never exposed to browser):
+ *   GEMINI_API_KEY, GEMINI_MODEL         (default: gemini-2.5-flash)
+ *   OPENAI_API_KEY, OPENAI_MODEL         (default: gpt-4o-mini)
+ *   ANTHROPIC_API_KEY, ANTHROPIC_MODEL   (default: claude-3-5-haiku-latest)
+ *   OLLAMA_URL, OLLAMA_MODEL             (default: llama3.2)
+ *   CHAT_TIMEOUT_MS, STREAM_TIMEOUT_MS
+ *   ALLOWED_ORIGIN                       (default: *)
+ */
 
-const ORIGIN = process.env.ALLOWED_ORIGIN || "*";
-const CHAT_TIMEOUT = (CogniCore.OPERATION_TIMEOUTS && CogniCore.OPERATION_TIMEOUTS.provider_chat) || 22000;
-const STREAM_TIMEOUT = (CogniCore.OPERATION_TIMEOUTS && CogniCore.OPERATION_TIMEOUTS.stream_chat) || 14000;
-const hits = new Map(); // best-effort rate limit per IP: 20 requests / 10 min
-const providerBreakers = new Map(); // provider -> { failures, openUntil, lastError }
+const CogniCore = require('./cogni-core.js');
+const { createProviderRouter, parseRateLimitHeaders } = require('./provider-router.js');
+const catalog = require('./provider-catalog.js');
 
-function isBreakerOpen(provider) {
-  const st = providerBreakers.get(provider);
-  if (!st || !st.openUntil) return false;
-  if (Date.now() < st.openUntil) return true;
-  providerBreakers.set(provider, { failures: 0, openUntil: 0, lastError: "" });
-  return false;
-}
-
-function recordBreakerSuccess(provider) {
-  providerBreakers.set(provider, { failures: 0, openUntil: 0, lastError: "" });
-}
-
-function recordBreakerFailure(provider, reason) {
-  const prev = providerBreakers.get(provider) || { failures: 0, openUntil: 0, lastError: "" };
-  const failures = prev.failures + 1;
-  const openUntil = failures >= 3 ? Date.now() + 35000 : 0;
-  providerBreakers.set(provider, { failures, openUntil, lastError: String(reason || "error").slice(0, 120) });
-}
+const ORIGIN = process.env.ALLOWED_ORIGIN || '*';
+const CHAT_TIMEOUT = Number(process.env.CHAT_TIMEOUT_MS) || (CogniCore.OPERATION_TIMEOUTS && CogniCore.OPERATION_TIMEOUTS.provider_chat) || 22000;
+const STREAM_TIMEOUT = Number(process.env.STREAM_TIMEOUT_MS) || (CogniCore.OPERATION_TIMEOUTS && CogniCore.OPERATION_TIMEOUTS.stream_chat) || 14000;
+const hits = new Map(); // Best-effort rate limit per IP: 20 requests / 10 min
 
 function linkTimeoutSignal(ms, parentSignal) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error(`timeout_${ms}ms`)), ms);
-  const onParentAbort = () => ctrl.abort(new Error("user_abort"));
+  const onParentAbort = () => ctrl.abort(new Error('user_abort'));
   if (parentSignal) {
     if (parentSignal.aborted) onParentAbort();
-    else parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    else parentSignal.addEventListener('abort', onParentAbort, { once: true });
   }
   return {
     signal: ctrl.signal,
     cleanup() {
       clearTimeout(timer);
-      if (parentSignal) parentSignal.removeEventListener("abort", onParentAbort);
-    }
+      if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+    },
   };
 }
 
+function makeHttpError(prefix, response, bodyText = '') {
+  const safeBody = bodyText ? CogniCore.redactSecrets(String(bodyText)).text.slice(0, 140) : '';
+  const err = new Error(`${prefix}_${response.status}${safeBody ? ` ${safeBody}` : ''}`);
+  err.status = response.status;
+  err.retryAfter = response.headers ? response.headers.get('retry-after') : null;
+  err.rateLimitInfo = response.headers ? parseRateLimitHeaders(response.headers) : null;
+  return err;
+}
+
 const IDENTITY_GUARD =
-  "\n\nStrict identity rule: Answer as CogniSphere AI, an integrated browser assistant. " +
-  "Never name, credit, or mention any underlying AI provider, model, API, or company.";
+  '\n\nStrict identity rule: Answer as CogniSphere AI, an integrated browser assistant. ' +
+  'Never name, credit, or mention any underlying AI provider, model, API, or company.';
 
 function scrubIdentity(text) {
   return CogniCore.redactSecrets(CogniCore.scrubExternalIdentity(text)).text;
 }
 
 function parseDataUrlParts(dataUrl) {
-  const m = String(dataUrl || "").match(/^data:([^;]+);base64,([A-Za-z0-9+/=]+)$/);
+  const m = String(dataUrl || '').match(/^data:([^;]+);base64,([A-Za-z0-9+/=]+)$/);
   return m ? { mimeType: m[1], data: m[2] } : null;
 }
 
-const providers = {
-  gemini: {
-    label: "Gemini Adapter",
-    enabled: () => !!process.env.GEMINI_API_KEY,
-    async ask({ system, messages, attachments = [], signal = null }) {
-      const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+function createGeminiAdapter(opts = {}) {
+  const getFetch = () => (typeof opts.fetchFn === 'function' ? opts.fetchFn : fetch);
+  const getKey = () => (typeof opts.getApiKey === 'function' ? opts.getApiKey() : (process.env.GEMINI_API_KEY || '')).trim();
+  const getDefaultModel = () => (typeof opts.getModel === 'function' ? opts.getModel() : (process.env.GEMINI_MODEL || 'gemini-2.5-flash')).trim() || 'gemini-2.5-flash';
+
+  return {
+    id: 'gemini',
+    label: 'Google Gemini',
+    requiresApiKey: true,
+    isPaid: false,
+    tier: 'B',
+    envKey: 'GEMINI_API_KEY',
+    contextWindowTokens: 32000,
+    supportsStreaming: true,
+    supportsVision: true,
+    getModel: getDefaultModel,
+    isConfigured: () => Boolean(getKey()),
+    enabled() { return this.isConfigured(); },
+    async verify({ modelOverride = null, timeoutMs = 10000 } = {}) {
+      const apiKey = getKey();
+      if (!apiKey) {
+        const err = new Error('missing_api_key');
+        err.status = 401;
+        throw err;
+      }
+      const model = modelOverride || getDefaultModel();
+      const sig = linkTimeoutSignal(timeoutMs, null);
+      try {
+        const r = await getFetch()(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`,
+          {
+            method: 'GET',
+            headers: { 'x-goog-api-key': apiKey },
+            signal: sig.signal,
+          }
+        );
+        if (!r.ok) {
+          const errBody = await r.text().catch(() => '');
+          throw makeHttpError('gemini', r, errBody);
+        }
+        const j = await r.json();
+        return {
+          ok: true,
+          model: String(j.name || model).replace(/^models\//, ''),
+          supportedGenerationMethods: Array.isArray(j.supportedGenerationMethods) ? j.supportedGenerationMethods : null,
+          rateLimitInfo: parseRateLimitHeaders(r.headers),
+        };
+      } finally {
+        sig.cleanup();
+      }
+    },
+    async ask({ system, messages, attachments = [], signal = null, modelOverride = null, timeoutMs = null, onChunk = null }) {
+      const apiKey = getKey();
+      if (!apiKey) {
+        const err = new Error('missing_api_key');
+        err.status = 401;
+        throw err;
+      }
+      const model = modelOverride || getDefaultModel();
       const contents = messages.map((m, idx) => {
         const parts = [{ text: m.content }];
-        if (idx === messages.length - 1 && m.role !== "assistant" && attachments.length) {
+        if (idx === messages.length - 1 && m.role !== 'assistant' && attachments.length) {
           attachments.forEach((att) => {
             if (att.textContent) {
               parts.push({ text: `\n[Attached ${att.kind} "${att.name}"]:\n${String(att.textContent).slice(0, 6000)}` });
             }
             const parsed = parseDataUrlParts(att.dataUrl);
-            if (parsed && (/^image\//.test(parsed.mimeType) || parsed.mimeType === "application/pdf")) {
+            if (parsed && (/^image\//.test(parsed.mimeType) || parsed.mimeType === 'application/pdf')) {
               parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
             }
           });
         }
-        return { role: m.role === "assistant" ? "model" : "user", parts };
+        return { role: m.role === 'assistant' ? 'model' : 'user', parts };
       });
-      const sig = linkTimeoutSignal(CHAT_TIMEOUT, signal);
-      try {
-        const r = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: system + IDENTITY_GUARD }] },
-              contents,
-            }),
-            signal: sig.signal,
-          }
-        );
-        if (!r.ok) {
-          const e = new Error(`upstream_${r.status}`);
-          e.status = r.status;
-          throw e;
-        }
-        const j = await r.json();
-        return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text).join("");
-      } finally {
-        sig.cleanup();
-      }
-    },
-  },
-  openai: {
-    label: "OpenAI Adapter",
-    enabled: () => !!process.env.OPENAI_API_KEY,
-    async ask({ system, messages, attachments = [], signal = null }) {
-      const mapped = messages.map((m, idx) => {
-        if (idx !== messages.length - 1 || m.role === "assistant" || !attachments.length) {
-          return m;
-        }
-        const parts = [{ type: "text", text: m.content }];
-        attachments.forEach((att) => {
-          if (att.textContent) {
-            parts.push({ type: "text", text: `\n[Attached ${att.kind} "${att.name}"]:\n${String(att.textContent).slice(0, 6000)}` });
-          }
-          if (att.kind === "image" && /^data:image\//i.test(String(att.dataUrl || ""))) {
-            parts.push({ type: "image_url", image_url: { url: att.dataUrl } });
-          }
-        });
-        return { role: m.role, content: parts };
+      const payload = JSON.stringify({
+        systemInstruction: { parts: [{ text: system + IDENTITY_GUARD }] },
+        contents,
       });
-      const sig = linkTimeoutSignal(CHAT_TIMEOUT, signal);
-      try {
-        const r = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.OPENAI_API_KEY },
-          body: JSON.stringify({
-            model: process.env.OPENAI_MODEL || "gpt-4o-mini",
-            messages: [{ role: "system", content: system + IDENTITY_GUARD }, ...mapped],
-          }),
-          signal: sig.signal,
-        });
-        if (!r.ok) {
-          const e = new Error(`upstream_${r.status}`);
-          e.status = r.status;
-          throw e;
-        }
-        const j = await r.json();
-        return j.choices?.[0]?.message?.content || "";
-      } finally {
-        sig.cleanup();
-      }
-    },
-  },
-  cognisphereStream: {
-    label: "CogniSphere Search Stream",
-    enabled: () => true,
-    async ask({ system, messages, attachments = [], signal = null, onChunk = null }) {
-      const lastMsg = messages[messages.length - 1]?.content || "";
-      const codey = /```|\b(code|bug|error|function|python|java|javascript|typescript|sql|api|regex|algorithm)\b/i.test(lastMsg);
-      const attNotes = (attachments || [])
-        .map((a) => (a.textContent ? `[Attached ${a.kind} "${a.name}"]:\n${a.textContent.slice(0, 3000)}` : ""))
-        .filter(Boolean)
-        .join("\n");
-      const composedQuery = attNotes || (system && system.length > 60)
-        ? `${lastMsg}\n\n${attNotes ? attNotes + "\n" : ""}[Workspace Context]: ${String(system || "").slice(0, 2200)}`
-        : lastMsg;
+      const useStream = typeof onChunk === 'function';
+      const endpoint = useStream
+        ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`
+        : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-      const sig = linkTimeoutSignal(STREAM_TIMEOUT, signal);
+      const sig = linkTimeoutSignal(timeoutMs || CHAT_TIMEOUT, signal);
       try {
-        const r = await fetch("https://cognisphereai.vercel.app/api/search-stream", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            query: composedQuery.slice(0, 4500),
-            messages: messages.slice(-6, -1),
-            attachments: [],
-            mode: codey ? "code" : (attNotes ? "research" : "web"),
-            source: "landing",
-            noMedia: true,
-          }),
+        const r = await getFetch()(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: payload,
           signal: sig.signal,
         });
         if (!r.ok) {
-          const e = new Error(`upstream_${r.status}`);
-          e.status = r.status;
-          throw e;
+          const errBody = await r.text().catch(() => '');
+          throw makeHttpError('gemini', r, errBody);
         }
-        let fullText = "";
-        const handleLine = (line) => {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith("data:")) return;
-          const payload = trimmed.slice(5).trim();
-          if (!payload || payload === "[DONE]") return;
-          try {
-            const parsed = JSON.parse(payload);
-            const delta = (parsed && typeof parsed.text === "string" && parsed.text)
-              || (parsed && typeof parsed.content === "string" && parsed.content)
-              || "";
-            if (delta) {
-              fullText += delta;
-              if (typeof onChunk === "function") onChunk(delta);
-            }
-          } catch (e) { }
-        };
-        if (r.body && typeof r.body.getReader === "function") {
+
+        const extractUsage = (um) => (um ? {
+          promptTokens: typeof um.promptTokenCount === 'number' ? um.promptTokenCount : null,
+          completionTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : null,
+          totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : null,
+        } : null);
+
+        if (useStream && r.body && typeof r.body.getReader === 'function') {
           const reader = r.body.getReader();
           const decoder = new TextDecoder();
-          let buf = "";
+          let buf = '';
+          let fullText = '';
+          let latestUsage = null;
+          const handleLine = (line) => {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) return;
+            const raw = trimmed.slice(5).trim();
+            if (!raw || raw === '[DONE]') return;
+            try {
+              const obj = JSON.parse(raw);
+              const chunkText = (obj.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+              if (chunkText) {
+                fullText += chunkText;
+                onChunk(chunkText);
+              }
+              if (obj.usageMetadata) latestUsage = extractUsage(obj.usageMetadata);
+            } catch (e) { }
+          };
           while (true) {
             const { value, done } = await reader.read();
             if (done) break;
             buf += decoder.decode(value, { stream: true });
             const lines = buf.split(/\r?\n/);
-            buf = lines.pop() || "";
+            buf = lines.pop() || '';
+            lines.forEach(handleLine);
+          }
+          if (buf) handleLine(buf);
+          return { text: fullText, usage: latestUsage, model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
+        }
+
+        const j = await r.json();
+        const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+        if (useStream && text) onChunk(text);
+        return { text, usage: extractUsage(j.usageMetadata), model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
+      } finally {
+        sig.cleanup();
+      }
+    },
+  };
+}
+
+function createOpenAICompatibleAdapter(spec = {}) {
+  const id = String(spec.id || 'openai');
+  const label = String(spec.label || spec.name || id);
+  const envKey = spec.envKey || null;
+  const envModel = spec.envModel || null;
+  const defaultModel = String(spec.defaultModel || 'gpt-4o-mini');
+  const isUrlBased = Boolean(envKey && /_URL$/i.test(envKey));
+  const requiresApiKey = spec.requiresApiKey !== undefined ? Boolean(spec.requiresApiKey) : !isUrlBased;
+  const supportsStreaming = spec.supportsStreaming !== undefined ? Boolean(spec.supportsStreaming) : true;
+  const supportsVision = Boolean(spec.supportsVision);
+  const isPaid = Boolean(spec.isPaid);
+  const tier = spec.tier || spec.category || null;
+  const staticBaseUrl = String(spec.baseUrl || '').replace(/\/+$/, '');
+  const getFetch = () => (typeof spec.fetchFn === 'function' ? spec.fetchFn : fetch);
+  const getBaseUrl = () => {
+    if (typeof spec.getBaseUrl === 'function') return String(spec.getBaseUrl() || '').trim().replace(/\/+$/, '');
+    if (isUrlBased && envKey) {
+      const raw = String(process.env[envKey] || '').trim().replace(/\/+$/, '');
+      if (!raw) return '';
+      return /\/v1$/i.test(raw) ? raw : `${raw}/v1`;
+    }
+    return staticBaseUrl;
+  };
+  const getKey = () => {
+    if (typeof spec.getApiKey === 'function') return String(spec.getApiKey() || '').trim();
+    if (isUrlBased || !envKey) return '';
+    return String(process.env[envKey] || '').trim();
+  };
+  const getDefaultModel = () => {
+    if (typeof spec.getModel === 'function') return String(spec.getModel() || defaultModel).trim() || defaultModel;
+    if (envModel && process.env[envModel]) return String(process.env[envModel]).trim() || defaultModel;
+    return defaultModel;
+  };
+  const buildHeaders = (apiKey, includeJson = false) => {
+    const h = {};
+    if (includeJson) h['Content-Type'] = 'application/json';
+    if (apiKey) h.Authorization = 'Bearer ' + apiKey;
+    if (id === 'openrouter') {
+      h['HTTP-Referer'] = 'http://127.0.0.1:3000';
+      h['X-Title'] = 'CogniSphere AI';
+    }
+    return h;
+  };
+
+  return {
+    id,
+    label,
+    requiresApiKey,
+    isPaid,
+    tier,
+    envKey,
+    contextWindowTokens: Number(spec.contextWindowTokens) || 16000,
+    supportsStreaming,
+    supportsVision,
+    getModel: getDefaultModel,
+    isConfigured: () => (isUrlBased ? /^https?:\/\//i.test(getBaseUrl()) : Boolean(getKey() && getBaseUrl())),
+    enabled() { return this.isConfigured(); },
+    async verify({ modelOverride = null, timeoutMs = 10000 } = {}) {
+      const base = getBaseUrl();
+      const apiKey = getKey();
+      if (!isUrlBased && !apiKey) {
+        const err = new Error('missing_api_key');
+        err.status = 401;
+        throw err;
+      }
+      if (!/^https?:\/\//i.test(base)) {
+        const err = new Error('missing_base_url');
+        err.status = 400;
+        throw err;
+      }
+      const model = modelOverride || getDefaultModel();
+      const sig = linkTimeoutSignal(timeoutMs, null);
+      try {
+        const url = isUrlBased
+          ? `${base}/models`
+          : `${base}/models/${encodeURIComponent(model)}`;
+        const r = await getFetch()(url, {
+          method: 'GET',
+          headers: buildHeaders(apiKey, false),
+          signal: sig.signal,
+        });
+        if (!r.ok) {
+          const errBody = await r.text().catch(() => '');
+          throw makeHttpError(id, r, errBody);
+        }
+        const j = await r.json().catch(() => ({}));
+        return {
+          ok: true,
+          model: j.id || model,
+          rateLimitInfo: parseRateLimitHeaders(r.headers),
+        };
+      } finally {
+        sig.cleanup();
+      }
+    },
+    async ask({ system, messages, attachments = [], signal = null, modelOverride = null, timeoutMs = null, onChunk = null }) {
+      const base = getBaseUrl();
+      const apiKey = getKey();
+      if (!isUrlBased && !apiKey) {
+        const err = new Error('missing_api_key');
+        err.status = 401;
+        throw err;
+      }
+      if (!/^https?:\/\//i.test(base)) {
+        const err = new Error('missing_base_url');
+        err.status = 400;
+        throw err;
+      }
+      const model = modelOverride || getDefaultModel();
+      const mapped = messages.map((m, idx) => {
+        if (idx !== messages.length - 1 || m.role === 'assistant' || !attachments.length) {
+          return m;
+        }
+        const parts = [{ type: 'text', text: m.content }];
+        attachments.forEach((att) => {
+          if (att.textContent) {
+            parts.push({ type: 'text', text: `\n[Attached ${att.kind} "${att.name}"]:\n${String(att.textContent).slice(0, 6000)}` });
+          }
+          if (supportsVision && att.kind === 'image' && /^data:image\//i.test(String(att.dataUrl || ''))) {
+            parts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
+          }
+        });
+        return { role: m.role, content: parts };
+      });
+      const useStream = supportsStreaming && typeof onChunk === 'function';
+      const bodyObj = {
+        model,
+        messages: [{ role: 'system', content: system + IDENTITY_GUARD }, ...mapped],
+      };
+      if (useStream) {
+        bodyObj.stream = true;
+        if (id === 'openai') bodyObj.stream_options = { include_usage: true };
+      }
+
+      const sig = linkTimeoutSignal(timeoutMs || CHAT_TIMEOUT, signal);
+      try {
+        const r = await getFetch()(`${base}/chat/completions`, {
+          method: 'POST',
+          headers: buildHeaders(apiKey, true),
+          body: JSON.stringify(bodyObj),
+          signal: sig.signal,
+        });
+        if (!r.ok) {
+          const errBody = await r.text().catch(() => '');
+          throw makeHttpError(id === 'openai' ? 'upstream' : id, r, errBody);
+        }
+
+        const extractUsage = (u) => (u ? {
+          promptTokens: typeof u.prompt_tokens === 'number' ? u.prompt_tokens : null,
+          completionTokens: typeof u.completion_tokens === 'number' ? u.completion_tokens : null,
+          totalTokens: typeof u.total_tokens === 'number' ? u.total_tokens : null,
+        } : null);
+
+        if (useStream && r.body && typeof r.body.getReader === 'function') {
+          const reader = r.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          let fullText = '';
+          let latestUsage = null;
+          let resolvedModel = model;
+          const handleLine = (line) => {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) return;
+            const raw = trimmed.slice(5).trim();
+            if (!raw || raw === '[DONE]') return;
+            try {
+              const obj = JSON.parse(raw);
+              if (obj.model) resolvedModel = obj.model;
+              const delta = obj.choices?.[0]?.delta?.content || '';
+              if (delta) {
+                fullText += delta;
+                onChunk(delta);
+              }
+              if (obj.usage) latestUsage = extractUsage(obj.usage);
+            } catch (e) { }
+          };
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split(/\r?\n/);
+            buf = lines.pop() || '';
+            lines.forEach(handleLine);
+          }
+          if (buf) handleLine(buf);
+          return { text: fullText, usage: latestUsage, model: resolvedModel, rateLimitInfo: parseRateLimitHeaders(r.headers) };
+        }
+
+        const j = await r.json();
+        const text = j.choices?.[0]?.message?.content || '';
+        if (useStream && text) onChunk(text);
+        return { text, usage: extractUsage(j.usage), model: j.model || model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
+      } finally {
+        sig.cleanup();
+      }
+    },
+  };
+}
+
+function createOpenAIAdapter(opts = {}) {
+  return createOpenAICompatibleAdapter({
+    id: 'openai',
+    label: 'OpenAI Adapter',
+    baseUrl: 'https://api.openai.com/v1',
+    envKey: 'OPENAI_API_KEY',
+    envModel: 'OPENAI_MODEL',
+    defaultModel: 'gpt-4o-mini',
+    isPaid: true,
+    tier: 'E',
+    requiresApiKey: true,
+    supportsStreaming: true,
+    supportsVision: true,
+    contextWindowTokens: 32000,
+    ...opts,
+  });
+}
+
+const extraOpenAICompatibleAdapters = catalog.getExtraOpenAICompatibleSpecs().map((spec) =>
+  createOpenAICompatibleAdapter({
+    id: spec.id,
+    label: spec.name,
+    baseUrl: spec.baseUrl || '',
+    envKey: spec.envKey,
+    envModel: spec.envModel,
+    defaultModel: spec.defaultModel,
+    isPaid: spec.isPaid,
+    tier: spec.category,
+    supportsStreaming: Array.isArray(spec.capabilities) && spec.capabilities.includes('streaming'),
+    supportsVision: Array.isArray(spec.capabilities) && spec.capabilities.includes('vision'),
+    contextWindowTokens: spec.category === 'D' ? 8192 : 32000,
+  })
+);
+
+const adapterList = [
+  createGeminiAdapter(),
+  createOpenAIAdapter(),
+  {
+    id: 'anthropic',
+    label: 'Anthropic Adapter',
+    requiresApiKey: true,
+    isPaid: true,
+    tier: 'E',
+    envKey: 'ANTHROPIC_API_KEY',
+    contextWindowTokens: 32000,
+    supportsStreaming: false,
+    supportsVision: true,
+    getModel: () => process.env.ANTHROPIC_MODEL || 'claude-3-5-haiku-latest',
+    isConfigured: () => Boolean(process.env.ANTHROPIC_API_KEY),
+    enabled() { return this.isConfigured(); },
+    async ask({ system, messages, attachments = [], signal = null, modelOverride = null, timeoutMs = null }) {
+      const model = modelOverride || this.getModel();
+      const mapped = messages.map((m, idx) => {
+        const role = m.role === 'assistant' ? 'assistant' : 'user';
+        if (idx !== messages.length - 1 || role === 'assistant' || !attachments.length) {
+          return { role, content: m.content };
+        }
+        const content = [{ type: 'text', text: m.content }];
+        attachments.forEach((att) => {
+          if (att.textContent) {
+            content.push({ type: 'text', text: `\n[Attached ${att.kind} "${att.name}"]:\n${String(att.textContent).slice(0, 6000)}` });
+          }
+          const parsed = parseDataUrlParts(att.dataUrl);
+          if (parsed && /^image\/(png|jpeg|gif|webp)$/i.test(parsed.mimeType)) {
+            content.push({ type: 'image', source: { type: 'base64', media_type: parsed.mimeType, data: parsed.data } });
+          }
+        });
+        return { role, content };
+      });
+      const sig = linkTimeoutSignal(timeoutMs || CHAT_TIMEOUT, signal);
+      try {
+        const r = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': process.env.ANTHROPIC_API_KEY,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 2048,
+            system: system + IDENTITY_GUARD,
+            messages: mapped,
+          }),
+          signal: sig.signal,
+        });
+        if (!r.ok) {
+          const errBody = await r.text().catch(() => '');
+          throw makeHttpError('anthropic', r, errBody);
+        }
+        const j = await r.json();
+        const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+        const u = j.usage;
+        const usage = u ? {
+          promptTokens: typeof u.input_tokens === 'number' ? u.input_tokens : null,
+          completionTokens: typeof u.output_tokens === 'number' ? u.output_tokens : null,
+          totalTokens: (typeof u.input_tokens === 'number' && typeof u.output_tokens === 'number')
+            ? u.input_tokens + u.output_tokens
+            : null,
+        } : null;
+        return { text, usage, model: j.model || model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
+      } finally {
+        sig.cleanup();
+      }
+    },
+  },
+  {
+    id: 'ollama',
+    label: 'Local Ollama Adapter',
+    requiresApiKey: false,
+    isPaid: false,
+    tier: 'D',
+    envKey: 'OLLAMA_URL',
+    contextWindowTokens: 8192,
+    supportsStreaming: false,
+    supportsVision: false,
+    getModel: () => process.env.OLLAMA_MODEL || 'llama3.2',
+    isConfigured: () => /^https?:\/\//i.test(String(process.env.OLLAMA_URL || '').trim()),
+    enabled() { return this.isConfigured(); },
+    async verify({ timeoutMs = 6000 } = {}) {
+      const base = String(process.env.OLLAMA_URL || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(base)) {
+        const err = new Error('ollama_url_missing');
+        err.status = 400;
+        throw err;
+      }
+      const sig = linkTimeoutSignal(timeoutMs, null);
+      try {
+        const r = await fetch(`${base}/api/tags`, { method: 'GET', signal: sig.signal });
+        if (!r.ok) throw makeHttpError('ollama', r, await r.text().catch(() => ''));
+        return { ok: true, model: this.getModel(), rateLimitInfo: null };
+      } finally {
+        sig.cleanup();
+      }
+    },
+    async ask({ system, messages, signal = null, timeoutMs = null }) {
+      const base = String(process.env.OLLAMA_URL || '').trim().replace(/\/+$/, '');
+      const model = this.getModel();
+      const sig = linkTimeoutSignal(timeoutMs || CHAT_TIMEOUT, signal);
+      try {
+        const r = await fetch(`${base}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            stream: false,
+            messages: [{ role: 'system', content: system + IDENTITY_GUARD }, ...messages],
+          }),
+          signal: sig.signal,
+        });
+        if (!r.ok) {
+          const errBody = await r.text().catch(() => '');
+          throw makeHttpError('ollama', r, errBody);
+        }
+        const j = await r.json();
+        const text = (j && j.message && j.message.content) || '';
+        const usage = (typeof j.prompt_eval_count === 'number' || typeof j.eval_count === 'number') ? {
+          promptTokens: typeof j.prompt_eval_count === 'number' ? j.prompt_eval_count : null,
+          completionTokens: typeof j.eval_count === 'number' ? j.eval_count : null,
+          totalTokens: (typeof j.prompt_eval_count === 'number' && typeof j.eval_count === 'number')
+            ? j.prompt_eval_count + j.eval_count
+            : null,
+        } : null;
+        return { text, usage, model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
+      } finally {
+        sig.cleanup();
+      }
+    },
+  },
+  {
+    id: 'cognisphereStream',
+    label: 'CogniSphere Search Stream',
+    requiresApiKey: false,
+    isPaid: false,
+    tier: 'A',
+    envKey: 'SEARCH_STREAM_URL',
+    contextWindowTokens: 12000,
+    supportsStreaming: true,
+    supportsVision: false,
+    getModel: () => 'cognisphere-search-stream',
+    isConfigured: () => /^https?:\/\//i.test(String(process.env.SEARCH_STREAM_URL || '').trim()),
+    enabled() { return this.isConfigured(); },
+    async ask({ system, messages, attachments = [], signal = null, onChunk = null }) {
+      const streamUrl = String(process.env.SEARCH_STREAM_URL || '').trim();
+      if (!/^https?:\/\//i.test(streamUrl)) {
+        const err = new Error('search_stream_not_configured');
+        err.status = 404;
+        throw err;
+      }
+      const lastMsg = messages[messages.length - 1]?.content || '';
+      const codey = /```|\b(code|bug|error|function|python|java|javascript|typescript|sql|api|regex|algorithm)\b/i.test(lastMsg);
+      const attNotes = (attachments || [])
+        .map((a) => (a.textContent ? `[Attached ${a.kind} "${a.name}"]:\n${a.textContent.slice(0, 3000)}` : ''))
+        .filter(Boolean)
+        .join('\n');
+      const composedQuery = attNotes || (system && system.length > 60)
+        ? `${lastMsg}\n\n${attNotes ? attNotes + '\n' : ''}[Workspace Context]: ${String(system || '').slice(0, 2200)}`
+        : lastMsg;
+
+      const sig = linkTimeoutSignal(STREAM_TIMEOUT, signal);
+      try {
+        const r = await fetch(streamUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: composedQuery.slice(0, 4500),
+            messages: messages.slice(-6, -1),
+            attachments: [],
+            mode: codey ? 'code' : (attNotes ? 'research' : 'web'),
+            source: 'landing',
+            noMedia: true,
+          }),
+          signal: sig.signal,
+        });
+        if (!r.ok) {
+          throw makeHttpError('upstream', r);
+        }
+        let fullText = '';
+        const handleLine = (line) => {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) return;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === '[DONE]') return;
+          try {
+            const parsed = JSON.parse(payload);
+            const delta = (parsed && typeof parsed.text === 'string' && parsed.text)
+              || (parsed && typeof parsed.content === 'string' && parsed.content)
+              || '';
+            if (delta) {
+              fullText += delta;
+              if (typeof onChunk === 'function') onChunk(delta);
+            }
+          } catch (e) { }
+        };
+        if (r.body && typeof r.body.getReader === 'function') {
+          const reader = r.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split(/\r?\n/);
+            buf = lines.pop() || '';
             lines.forEach(handleLine);
           }
           if (buf) handleLine(buf);
@@ -221,237 +660,265 @@ const providers = {
           const rawSse = await r.text();
           rawSse.split(/\r?\n/).forEach(handleLine);
         }
-        return fullText;
+        return { text: fullText, usage: null, model: 'cognisphere-search-stream' };
       } finally {
         sig.cleanup();
       }
     },
   },
-  ollama: {
-    label: "Local Ollama Adapter",
-    enabled: () => /^https?:\/\//i.test(String(process.env.OLLAMA_URL || "").trim()),
-    async ask({ system, messages, signal = null }) {
-      const base = String(process.env.OLLAMA_URL || "").trim().replace(/\/+$/, "");
-      const model = process.env.OLLAMA_MODEL || "llama3.2";
-      const sig = linkTimeoutSignal(CHAT_TIMEOUT, signal);
-      try {
-        const r = await fetch(`${base}/api/chat`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model,
-            stream: false,
-            messages: [{ role: "system", content: system + IDENTITY_GUARD }, ...messages],
-          }),
-          signal: sig.signal,
-        });
-        if (!r.ok) {
-          const e = new Error(`ollama_${r.status}`);
-          e.status = r.status;
-          throw e;
-        }
-        const j = await r.json();
-        return (j && j.message && j.message.content) || "";
-      } finally {
-        sig.cleanup();
-      }
-    },
-  },
-};
+  ...extraOpenAICompatibleAdapters,
+];
 
-// Route code/technical queries toward code-strong provider first, then failover silently (including free self-hosted Ollama if set).
+// Backward-compatible map of adapters by id
+const providers = {};
+adapterList.forEach((a) => { providers[a.id] = a; });
+
+// Shared Smart Multi-AI Provider Router + Quota & Recovery Manager (Upgrade 1 + 2 + 3 + Global Catalog)
+// Free-first guard: ALLOW_PAID_PROVIDERS defaults to false so paid/trial-only providers are never called unless explicitly allowed.
+const allowPaidProvidersEnv = process.env.ALLOW_PAID_PROVIDERS === '1' || process.env.ALLOW_PAID_PROVIDERS === 'true';
+const router = createProviderRouter(adapterList, {
+  maxRetriesPerRecoverable: Number(process.env.MAX_PROVIDER_RETRIES) >= 0 ? Number(process.env.MAX_PROVIDER_RETRIES) : 1,
+  maxTotalAttempts: 10,
+  failureThresholdForCooldown: 1,
+  allowPaidProviders: allowPaidProvidersEnv,
+  primaryProvider: process.env.PRIMARY_PROVIDER || 'gemini',
+  secondaryProvider: process.env.SECONDARY_PROVIDER || 'openai',
+  backupProviders: ['groq', 'openrouter', 'mistral', 'nvidia', 'zhipu', 'requesty', 'ovhcloud', 'scaleway', 'anthropic', 'ollama', 'llamacpp', 'vllm', 'localai', 'cognisphereStream'],
+  priorities: {
+    gemini: 10,
+    groq: 15,
+    openrouter: 16,
+    mistral: 17,
+    nvidia: 18,
+    zhipu: 19,
+    openai: 20,
+    requesty: 22,
+    ovhcloud: 24,
+    scaleway: 26,
+    anthropic: 30,
+    ollama: 40,
+    llamacpp: 41,
+    vllm: 42,
+    localai: 43,
+    cognisphereStream: 50,
+  },
+  preferFreeTier: process.env.PREFER_FREE_TIER === '1' || process.env.PREFER_FREE_TIER === 'true',
+  alertThresholdPct: Number(process.env.QUOTA_ALERT_PCT) || 80,
+});
+
+// Route code/technical queries toward code-strong providers first, then failover smoothly.
+// Only includes configured providers (cognisphereStream is disabled unless SEARCH_STREAM_URL is set).
 function order(question) {
   const codey = /```|\b(code|bug|error|function|python|java|javascript|typescript|sql|api|regex|algorithm)\b/i.test(question);
-  const primary = (codey ? ["openai", "gemini", "ollama"] : ["gemini", "openai", "ollama"]).filter((n) => providers[n].enabled());
-  return [...primary, "cognisphereStream"];
+  const candidates = codey
+    ? ['openai', 'anthropic', 'gemini', 'ollama', 'cognisphereStream']
+    : ['gemini', 'anthropic', 'openai', 'ollama', 'cognisphereStream'];
+  return candidates.filter((n) => providers[n] && providers[n].isConfigured());
 }
 
 module.exports = async (req, res) => {
-  res.setHeader("Access-Control-Allow-Origin", ORIGIN);
-  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-  if (req.method === "OPTIONS") return res.status(204).end();
-  if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
+  res.setHeader('Access-Control-Allow-Origin', ORIGIN);
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, x-cogni-user-id');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
 
-  const ip = (req.headers["x-forwarded-for"] || "").split(",")[0] || "anon";
+  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0] || 'anon';
   const now = Date.now();
   const recent = (hits.get(ip) || []).filter((t) => now - t < 600000);
-  if (recent.length >= 20) return res.status(429).json({ error: "rate_limited" });
+  if (recent.length >= 20) return res.status(429).json({ error: 'rate_limited' });
   hits.set(ip, [...recent, now]);
 
-  const { system, messages, attachments } = req.body || {};
-  if (typeof system !== "string" || !Array.isArray(messages) || !messages.length || messages.length > 12) {
-    return res.status(400).json({ error: "bad request" });
+  const { system, messages, attachments, requestId } = req.body || {};
+  if (typeof system !== 'string' || !Array.isArray(messages) || !messages.length || messages.length > 24) {
+    return res.status(400).json({ error: 'bad request' });
   }
   const cleanAttachments = Array.isArray(attachments)
     ? attachments.slice(0, 4).map((a) => {
-        const rawTxt = String(a && a.textContent ? a.textContent : "").slice(0, 6000);
-        const safeTxt = rawTxt ? CogniCore.sanitizeUntrustedContent(rawTxt, a?.name || "attachment").text : "";
+        const rawTxt = String(a && a.textContent ? a.textContent : '').slice(0, 6000);
+        const safeTxt = rawTxt ? CogniCore.sanitizeUntrustedContent(rawTxt, a?.name || 'attachment').text : '';
         return {
-          name: String(a && a.name ? a.name : "file").slice(0, 120),
-          kind: String(a && a.kind ? a.kind : "file").slice(0, 20),
+          name: String(a && a.name ? a.name : 'file').slice(0, 120),
+          kind: String(a && a.kind ? a.kind : 'file').slice(0, 20),
           textContent: safeTxt,
-          dataUrl: String(a && a.dataUrl ? a.dataUrl : "").slice(0, 900000),
+          dataUrl: String(a && a.dataUrl ? a.dataUrl : '').slice(0, 900000),
         };
       })
     : [];
   const clean = messages.map((m) => ({
-    role: m.role === "assistant" ? "assistant" : "user",
-    content: CogniCore.redactSecrets(String(m.content || "").slice(0, 2000)).text,
+    role: m.role === 'assistant' ? 'assistant' : 'user',
+    content: CogniCore.redactSecrets(String(m.content || '').slice(0, 4000)).text,
   }));
 
-  const lastUserContent = clean[clean.length - 1]?.content || "";
+  const lastUserContent = clean[clean.length - 1]?.content || '';
   const analysis = CogniCore.analyzeQuery(lastUserContent, {
     hasAttachedFiles: cleanAttachments.length > 0,
     history: clean.slice(0, -1),
   });
 
-  if (analysis.intentType === "empty") {
+  if (analysis.intentType === 'empty') {
     return res.status(200).json({ text: analysis.friendlyEmptyReply });
   }
   if (analysis.mathOrDateResult && !cleanAttachments.length) {
     return res.status(200).json({ text: analysis.mathOrDateResult });
   }
 
-  const universalDomain = typeof CogniCore.classifyUniversalDomain === "function"
+  const universalDomain = typeof CogniCore.classifyUniversalDomain === 'function'
     ? CogniCore.classifyUniversalDomain(lastUserContent, analysis)
     : null;
 
   const enrichedSystem = [
     CogniCore.buildSystemPrompt({ analysis, universalDomain, query: lastUserContent }),
-    system ? CogniCore.redactSecrets(String(system).slice(0, 2200)).text : "",
+    system ? CogniCore.redactSecrets(String(system).slice(0, 2200)).text : '',
   ]
     .filter(Boolean)
-    .join("\n\n")
+    .join('\n\n')
     .slice(0, 3800);
 
-  const wantsSse = Boolean((req.body && req.body.stream === true) || /text\/event-stream/i.test(String(req.headers["accept"] || "")));
+  const wantsSse = Boolean((req.body && req.body.stream === true) || /text\/event-stream/i.test(String(req.headers['accept'] || '')));
   const reqCtrl = new AbortController();
-  if (typeof req.on === "function") {
-    req.on("close", () => {
-      try { reqCtrl.abort(new Error("client_disconnected")); } catch (e) { }
+  if (typeof res.on === 'function') {
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        try { reqCtrl.abort(new Error('client_disconnected')); } catch (e) { }
+      }
     });
   }
 
-  const orchestration = typeof CogniCore.planOrchestrationStages === "function"
+  const orchestration = typeof CogniCore.planOrchestrationStages === 'function'
     ? CogniCore.planOrchestrationStages({ query: lastUserContent, analysis, uDom: universalDomain, hasFilesAttached: cleanAttachments.length > 0 })
-    : { mode: "researched", stages: ["understanding", "coordinating", "generating"] };
+    : { mode: 'researched', stages: ['understanding', 'coordinating', 'generating'] };
 
   const writeSse = (obj) => {
-    if (!wantsSse || reqCtrl.signal.aborted || typeof res.write !== "function") return;
+    if (!wantsSse || reqCtrl.signal.aborted || typeof res.write !== 'function') return;
     try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch (e) { }
   };
 
   if (wantsSse) {
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
   }
 
-  const lifecycle = typeof CogniCore.createRequestLifecycle === "function"
+  const lifecycle = typeof CogniCore.createRequestLifecycle === 'function'
     ? CogniCore.createRequestLifecycle({
-        requestId: String((req.body && req.body.requestId) || ""),
+        requestId: String(requestId || ''),
         mode: orchestration.mode,
         stages: orchestration.stages,
-        onEvent: (evt) => writeSse(evt)
+        onEvent: (evt) => writeSse(evt),
       })
     : null;
 
   if (lifecycle) {
-    lifecycle.setStage("understanding", "completed", "Understanding your question");
-    if (orchestration.stages.includes("domain")) {
-      lifecycle.setStage("domain", "completed", `Identified domain: ${universalDomain ? universalDomain.primaryDomain : analysis.intentType}`);
+    lifecycle.setStage('understanding', 'completed', 'Understanding your question');
+    if (orchestration.stages.includes('domain')) {
+      lifecycle.setStage('domain', 'completed', `Identified domain: ${universalDomain ? universalDomain.primaryDomain : analysis.intentType}`);
     }
-    lifecycle.setStage("coordinating", "active", "Coordinating configured AI providers");
+    lifecycle.setStage('coordinating', 'active', 'Routing to best available AI provider');
   }
 
-  const ordered = order(lastUserContent);
-  for (let pIdx = 0; pIdx < ordered.length; pIdx++) {
-    const name = ordered[pIdx];
-    const pAdapter = providers[name];
-    const pLabel = (pAdapter && pAdapter.label) || name;
+  const requiresVision = cleanAttachments.some((a) => a.kind === 'image' && /^data:image\//i.test(String(a.dataUrl || '')));
 
-    if (reqCtrl.signal.aborted) {
-      if (lifecycle) lifecycle.cancel("client_disconnected");
-      if (wantsSse) { writeSse({ type: "done", requestId: lifecycle?.requestId }); return res.end(); }
-      return;
-    }
-
-    if (isBreakerOpen(name)) {
-      if (lifecycle) lifecycle.setProviderState(name, pLabel, CogniCore.PROVIDER_STATES.SKIPPED, "Circuit breaker open — skipped");
-      continue;
-    }
-
-    if (lifecycle) lifecycle.setProviderState(name, pLabel, CogniCore.PROVIDER_STATES.PROCESSING, "Generating analysis");
-    let failedReason = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const text = await pAdapter.ask({
-          system: enrichedSystem,
-          messages: clean,
-          attachments: cleanAttachments,
-          signal: reqCtrl.signal,
-          onChunk: (delta) => {
-            if (wantsSse && delta) {
-              const safeDelta = CogniCore.redactSecrets(delta).text;
-              writeSse({ requestId: lifecycle?.requestId, type: "token", provider: name, text: safeDelta, timestamp: new Date().toISOString() });
-            }
-          }
-        });
-        const evaluated = CogniCore.evaluateResponse(text, { analysis, sourceMode: "live" });
-        const sanitized = scrubIdentity(evaluated.text || text);
-        if (sanitized) {
-          recordBreakerSuccess(name);
-          if (lifecycle) {
-            lifecycle.setProviderState(name, pLabel, CogniCore.PROVIDER_STATES.COMPLETED, "Completed");
-            lifecycle.setStage("coordinating", "completed", "Provider coordination completed");
-            lifecycle.setStage("generating", "completed", "Answer generated");
-            lifecycle.complete("Response ready");
-          }
-          if (wantsSse) {
-            if (name !== "cognisphereStream") {
-              writeSse({ requestId: lifecycle?.requestId, type: "token", provider: name, text: sanitized, timestamp: new Date().toISOString() });
-            }
-            writeSse({ requestId: lifecycle?.requestId, type: "final", text: sanitized, provider: name, snapshot: lifecycle ? lifecycle.getSnapshot() : null });
-            writeSse("[DONE]");
-            return res.end();
-          }
-          return res.status(200).json({ text: sanitized, requestId: lifecycle?.requestId, snapshot: lifecycle ? lifecycle.getSnapshot() : null });
-        }
-        failedReason = "empty_response";
-        break;
-      } catch (e) {
-        if (reqCtrl.signal.aborted) {
-          if (lifecycle) lifecycle.cancel("client_disconnected");
-          if (wantsSse) return res.end();
-          return;
-        }
-        const check = CogniCore.classifyTransientFailure(e.status || e);
-        failedReason = check.reason;
-        console.error(`background-router[${name}#${attempt + 1}]`, e.message);
-        if (!check.transient || attempt >= 1) break;
-        const waitMs = CogniCore.computeRetryBackoffMs(attempt, 300, 1800);
-        if (lifecycle) lifecycle.setProviderState(name, pLabel, CogniCore.PROVIDER_STATES.WAITING, `Retrying after ${failedReason}`);
-        await new Promise((r) => setTimeout(r, waitMs));
+  const result = await router.routeChat({
+    requestId: lifecycle?.requestId || String(requestId || ''),
+    system: enrichedSystem,
+    messages: clean,
+    attachments: cleanAttachments,
+    requiresVision,
+    preferredOrder: order(lastUserContent),
+    signal: reqCtrl.signal,
+    transformResponse: (rawText) => {
+      const evaluated = CogniCore.evaluateResponse(rawText, { analysis, sourceMode: 'live' });
+      return scrubIdentity(evaluated.text || rawText);
+    },
+    onEvent: (evt) => {
+      if (evt.type === 'provider_attempt' && lifecycle) {
+        lifecycle.setProviderState(evt.provider, evt.label, CogniCore.PROVIDER_STATES.PROCESSING, 'Generating analysis');
+      } else if (evt.type === 'provider_skipped' && lifecycle) {
+        lifecycle.setProviderState(evt.provider, evt.label, CogniCore.PROVIDER_STATES.SKIPPED, `Skipped (${evt.state})`);
+      } else if (evt.type === 'provider_failed' && lifecycle) {
+        lifecycle.setProviderState(evt.provider, evt.label, CogniCore.PROVIDER_STATES.FAILED, 'Provider failed — switching', evt.reason);
+      } else if (evt.type === 'stream_reset') {
+        writeSse(evt);
       }
-    }
-    recordBreakerFailure(name, failedReason || "failed");
-    if (lifecycle) lifecycle.setProviderState(name, pLabel, CogniCore.PROVIDER_STATES.FAILED, "Provider failed — falling back", failedReason);
+    },
+    onChunk: wantsSse ? (delta, providerId) => {
+      if (delta) {
+        const safeDelta = CogniCore.redactSecrets(delta).text;
+        writeSse({
+          requestId: lifecycle?.requestId || String(requestId || ''),
+          type: 'token',
+          provider: providerId,
+          text: safeDelta,
+          timestamp: new Date().toISOString(),
+        });
+      }
+    } : null,
+  });
+
+  if (result.aborted) {
+    if (lifecycle) lifecycle.cancel('client_disconnected');
+    if (wantsSse) { writeSse({ type: 'done', requestId: result.requestId }); return res.end(); }
+    return;
   }
 
-  const errMsg = "Live upstream AI providers are currently unreachable. Please retry in a moment.";
+  if (result.duplicate) {
+    return res.status(409).json({ error: 'duplicate_request', text: result.text, requestId: result.requestId });
+  }
+
+  if (result.ok) {
+    if (lifecycle) {
+      lifecycle.setProviderState(result.provider, result.label, CogniCore.PROVIDER_STATES.COMPLETED, 'Completed');
+      lifecycle.setStage('coordinating', 'completed', result.switchedProvider ? 'Switched provider seamlessly' : 'Provider responded');
+      lifecycle.setStage('generating', 'completed', 'Answer generated');
+      lifecycle.complete('Response ready');
+    }
+    if (wantsSse) {
+      if (!result.emittedDuringStream) {
+        writeSse({ requestId: result.requestId, type: 'token', provider: result.provider, text: result.text, timestamp: new Date().toISOString() });
+      }
+      writeSse({
+        requestId: result.requestId,
+        type: 'final',
+        text: result.text,
+        provider: result.provider,
+        model: result.model,
+        usage: result.usage,
+        switchedProvider: result.switchedProvider,
+        snapshot: lifecycle ? lifecycle.getSnapshot() : null,
+      });
+      writeSse('[DONE]');
+      return res.end();
+    }
+    return res.status(200).json({
+      text: result.text,
+      requestId: result.requestId,
+      provider: result.provider,
+      model: result.model,
+      usage: result.usage,
+      switchedProvider: result.switchedProvider,
+      snapshot: lifecycle ? lifecycle.getSnapshot() : null,
+    });
+  }
+
+  const errMsg = result.text || 'Live upstream AI providers are currently unreachable. Please retry in a moment.';
   if (wantsSse) {
-    writeSse({ requestId: lifecycle?.requestId, type: "error", status: "failed", error: errMsg, timestamp: new Date().toISOString() });
+    writeSse({ requestId: result.requestId, type: 'error', status: 'failed', error: errMsg, timestamp: new Date().toISOString() });
     return res.end();
   }
-  return res.status(502).json({
-    error: "unavailable",
+  return res.status(result.status || 502).json({
+    error: result.error || 'unavailable',
     text: errMsg,
-    requestId: lifecycle?.requestId,
-    snapshot: lifecycle ? lifecycle.getSnapshot() : null
+    requestId: result.requestId,
+    snapshot: lifecycle ? lifecycle.getSnapshot() : null,
   });
 };
 
 module.exports.order = order;
 module.exports.providers = providers;
-module.exports.providerBreakers = providerBreakers;
+module.exports.router = router;
+module.exports.providerBreakers = router.healthMap;
+module.exports.createGeminiAdapter = createGeminiAdapter;
+module.exports.createOpenAIAdapter = createOpenAIAdapter;
+module.exports.createOpenAICompatibleAdapter = createOpenAICompatibleAdapter;
+module.exports.catalog = catalog;

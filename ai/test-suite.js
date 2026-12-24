@@ -358,7 +358,7 @@ async function runCoreSuite() {
     const end = pillSrc.indexOf('function generateAiResponse(');
     const block = pillSrc.slice(start, end);
     const sandbox = {
-      window: { CogniCore, location: { href: 'http://127.0.0.1:8000/pages/index.html', origin: 'http://127.0.0.1:8000', protocol: 'http:' } },
+      window: { CogniCore, COGNI_SEARCH_STREAM_URL: 'https://cognisphereai.vercel.app/api/search-stream', location: { href: 'http://127.0.0.1:8000/pages/index.html', origin: 'http://127.0.0.1:8000', protocol: 'http:' } },
       document: { body: { dataset: {} }, querySelector: () => null, createElement: () => ({ set innerHTML(v) { this.textContent = v; }, textContent: '' }) },
       ensureCogniCore: async () => CogniCore,
       getCogniMemory: () => CogniCore.createMemoryManager(),
@@ -708,9 +708,11 @@ async function runCoreSuite() {
       improvement: 'Inspect classifySearchIntent in cogni-core.js and CogniSearchDiscovery in cognisphere-pill.js'
     });
 
-    // 23. Smart Multimodal Visual Engine (Images, Products, Maps, Diagrams, Inline Placement & Zero Forced Clutter)
+    // 23. Smart Multimodal Visual Engine (Links-Only Images, Products, Maps, Diagrams, Inline Placement & Zero Forced Clutter)
     const vTiger = CogniCore.classifyVisualIntent('Show me a tiger');
+    const vTigerImgs = CogniCore.classifyVisualIntent('Show me tiger images');
     const vSrkr = CogniCore.classifyVisualIntent('SRKR College');
+    const vSrkrImgs = CogniCore.classifyVisualIntent('Show me SRKR Engineering College images');
     const vLaptop = CogniCore.classifyVisualIntent('Best laptops for programming');
     const vAiArch = CogniCore.classifyVisualIntent('Explain AI architecture');
     const vIndiaMap = CogniCore.classifyVisualIntent('Show India map');
@@ -767,6 +769,7 @@ async function runCoreSuite() {
     };
 
     const rTiger = await sandbox.__CMB.ask('Show me a tiger', null, null, null);
+    const rTigerImgs = await sandbox.__CMB.ask('Show me Bengal tiger images', null, null, null);
     const rMap = await sandbox.__CMB.ask('Show India map', null, null, null);
     const rBst1 = await sandbox.__CMB.ask('Given 50,10,25,30,12,9,8,4,5 construct a binary search tree.', null, null, null);
     const rBst2 = await sandbox.__CMB.ask('Create a BST using 100,50,150,25,75,125,175.', null, null, null);
@@ -784,32 +787,35 @@ async function runCoreSuite() {
     const templeAllowedForTemple = CogniCore.verifyEntityImageMatch({ title: 'Somaramam Temple Gopuram Bhimavaram', thumb: 'https://x.jpg' }, vBhimTemple);
 
     const visualPass =
-      vTiger.wantsImages && !vTiger.wantsMap &&
-      vSrkr.wantsImages && vSrkr.wantsMap &&
+      !vTiger.wantsImages && !vTiger.wantsMap &&
+      vTigerImgs.wantsImages && !vTigerImgs.wantsMap &&
+      !vSrkr.wantsImages && vSrkr.wantsMap &&
+      vSrkrImgs.wantsImages && !vSrkrImgs.wantsMap &&
       vLaptop.wantsProducts &&
       vAiArch.wantsDiagram && vAiArch.diagramKind === 'ai_architecture' &&
       vIndiaMap.wantsMap && vRoute.wantsMap && vRoute.mapFrom && vRoute.mapTo &&
-      vHeart.wantsImages && vHeart.wantsDiagram &&
+      !vHeart.wantsImages && vHeart.wantsDiagram &&
       !vCompare.needsVisuals && vCompare.isPlainTheoryOnly &&
       vBst.wantsDiagram && vBst.diagramKind === 'bst' &&
       !vPlainAi.needsVisuals && vPlainAi.isPlainTheoryOnly &&
       badMediaStatus === 400 &&
       templeBlockedForSrkr && srkrBlockedForTemple && srkrAllowedForSrkr && templeAllowedForTemple &&
-      /cogni-visual-img-card/i.test(rTiger) && /data-lightbox-group/i.test(rTiger) && !/cogni-visual-cap/i.test(rTiger) &&
+      !/<img\b|cogni-visual-img-card|cogni-image-links-block/i.test(rTiger) &&
+      /cogni-image-links-block/i.test(rTigerImgs) && /View image:/i.test(rTigerImgs) && !/<img\b|cogni-visual-img-card/i.test(rTigerImgs) &&
       /cogni-map-card/i.test(rMap) && /data-map-payload/i.test(rMap) && !/cogni-map-header/i.test(rMap) &&
       /data-bst-seq="50,10,25,30,12,9,8,4,5"/i.test(rBst1) && /data-bst-inorder="4,5,8,9,10,12,25,30,50"/i.test(rBst1) && !/cogni-diagram-header|cogni-diagram-btn/i.test(rBst1) &&
       /data-bst-seq="100,50,150,25,75,125,175"/i.test(rBst2) && /data-bst-inorder="25,50,75,100,125,150,175"/i.test(rBst2) &&
       /data-ll-seq="10,20,30,40"/i.test(rLinked) && !/cogni-diagram-header|cogni-diagram-btn/i.test(rLinked) &&
-      /cogni-product-card/i.test(rLaptop) && /data-product-payload/i.test(rLaptop) &&
-      !/cogni-visual-img-card|cogni-map-card|cogni-diagram-card/i.test(rPlainAi) &&
-      !/cogni-visual-img-card|cogni-map-card/i.test(rCompare);
+      /cogni-product-card/i.test(rLaptop) && /data-product-payload/i.test(rLaptop) && !/<img\b/i.test(rLaptop) &&
+      !/cogni-visual-img-card|cogni-image-links-block|cogni-map-card|cogni-diagram-card/i.test(rPlainAi) &&
+      !/cogni-visual-img-card|cogni-image-links-block|cogni-map-card/i.test(rCompare);
 
     addResult({
       id: 'VISUAL-ENGINE-01',
       category: 'Real-time dynamic visual intelligence & entity verification',
       input: 'TEST 1-9 (SRKR/Temple entity isolation, BST [50..5] vs [100..175], LL [10..40], AI arch, products, map, plain text)',
       expected: 'Dynamic BST/LL diagrams from exact numbers, strict entity image isolation, square cards, compact products/maps, zero clutter',
-      actual: `bst1=${/data-bst-seq="50,10,25,30,12,9,8,4,5"/.test(rBst1)}, bst2=${/data-bst-seq="100,50,150,25,75,125,175"/.test(rBst2)}, ll=${/data-ll-seq="10,20,30,40"/.test(rLinked)}, isolation=${templeBlockedForSrkr && srkrBlockedForTemple}`,
+      actual: `linksOnly=${/cogni-image-links-block/.test(rTigerImgs) && !/<img\b|cogni-visual-img-card/i.test(rTigerImgs)}, tigerNoAuto=${!/<img\b|cogni-image-links-block/i.test(rTiger)}, bst1=${/data-bst-seq="50,10,25,30,12,9,8,4,5"/.test(rBst1)}, ll=${/data-ll-seq="10,20,30,40"/.test(rLinked)}, isolation=${templeBlockedForSrkr && srkrBlockedForTemple}`,
       pass: visualPass,
       improvement: 'Inspect classifyVisualIntent / buildBstStructure in cogni-core.js and CogniVisualEngine in cognisphere-pill.js'
     });

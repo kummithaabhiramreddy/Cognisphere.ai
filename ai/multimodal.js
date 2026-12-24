@@ -190,6 +190,16 @@ async function processAttachmentBuffer({ name, mimeType = '', buffer, userId = '
     const sanitized = CogniCore.sanitizeUntrustedContent(extractedText, safeName);
     const id = 'att_' + crypto.randomBytes(8).toString('hex');
     const chunkInfo = CogniCore.chunkAndRetrieveDocument(sanitized.cleanText, '', { maxChunks: 6 });
+    const wordCount = sanitized.cleanText ? sanitized.cleanText.trim().split(/\s+/).filter(Boolean).length : 0;
+    metadata.wordCount = wordCount;
+    if (metadata.isScannedLikely) {
+      metadata.extractionStatus = 'partial_scanned';
+      metadata.ocrNotice = 'This PDF appears to be scanned/image-only with minimal embedded text. Server-side OCR is not installed; attach clear page screenshots for vision analysis when a vision-capable provider is active.';
+    } else if (mediaType === 'audio' || mediaType === 'video' || (mediaType === 'image' && !wordCount)) {
+      metadata.extractionStatus = 'binary_metadata_only';
+    } else {
+      metadata.extractionStatus = 'complete';
+    }
 
     sweepExpiredAttachments();
     if (attachmentStore.size >= MAX_ATTACHMENTS) {
@@ -294,13 +304,19 @@ module.exports = async (req, res) => {
         return res.status(403).json({ ok: false, error: 'Access denied: cannot analyze another user attachment.' });
       }
       const chunked = CogniCore.chunkAndRetrieveDocument(rec.extractedText, query, { maxChunks: 6 });
+      const totalC = chunkInfoTotal(rec, chunked);
+      const matchedC = Array.isArray(chunked.chunks) ? chunked.chunks.length : 0;
       contexts.push({
         id: rec.id,
         name: rec.name,
         mediaType: rec.mediaType,
+        extractionStatus: rec.metadata?.extractionStatus || 'complete',
+        ocrNotice: rec.metadata?.ocrNotice || null,
         citedLocations: chunked.citedLocations,
         wasSubsetRetrieval: chunked.wasSubsetRetrieval,
-        totalChunks: chunkInfoTotal(rec, chunked),
+        totalChunks: totalC,
+        matchedChunkCount: matchedC,
+        coveragePct: totalC > 0 ? Math.min(100, Math.round((matchedC / totalC) * 100)) : 0,
         excerpts: chunked.chunks
       });
     }

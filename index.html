@@ -15,7 +15,7 @@
   />
   <link rel="stylesheet" href="./vfx-styles.css" />
   <link rel="stylesheet" href="./ai/cognisphere-pill.css?v=2.2" />
-  <link rel="stylesheet" href="./workspace.css?v=3.0" />
+  <link rel="stylesheet" href="./workspace.css?v=4.3" />
   <script>
     // Bind CogniSphere AI directly to this standalone local/Vercel backend
     window.COGNI_CHAT_API_URL = '/api/chat';
@@ -148,16 +148,23 @@
   <!-- Split Artifact & File Preview Workspace -->
   <section class="cs-artifact-panel" id="csArtifactPanel" aria-label="Workspace Artifact Panel">
     <div class="cs-artifact-resizer" id="csArtifactResizer" title="Drag to resize workspace"></div>
-    <div class="cs-artifact-head">
-      <div class="cs-artifact-title-group">
-        <span class="cs-artifact-title" id="csArtifactTitle">Workspace</span>
-        <span class="cs-artifact-lang" id="csArtifactLang">TEXT</span>
+    <div class="cs-ws-navbar" id="csWsNavBar" aria-label="Workspace navigation">
+      <div class="cs-ws-nav-btns">
+        <button type="button" class="cs-ws-nav-btn" id="csWsBackBtn" title="Back" aria-label="Back in workspace" disabled>
+          <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6" /></svg>
+        </button>
+        <button type="button" class="cs-ws-nav-btn" id="csWsForwardBtn" title="Forward" aria-label="Forward in workspace" disabled>
+          <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6" /></svg>
+        </button>
       </div>
-      <div class="cs-artifact-actions">
+      <span class="cs-ws-nav-path" id="csWsNavPath" title="Workspace">Workspace</span>
+      <span class="cs-artifact-lang" id="csArtifactLang">TEXT</span>
+      <div class="cs-artifact-actions" id="csWsTopActions">
+        <a class="cs-sm-btn" id="csArtifactOpenExtBtn" data-bypass-workspace="1" href="#" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;" title="Open in new browser tab">Open Tab ↗</a>
         <button type="button" class="cs-sm-btn" id="csArtifactCopyBtn">Copy</button>
         <button type="button" class="cs-sm-btn primary" id="csArtifactDownloadBtn">Download</button>
-        <button type="button" class="cs-sm-btn" id="csArtifactCloseBtn" title="Close workspace panel">×</button>
       </div>
+      <button type="button" class="cs-sm-btn" id="csWsTopCloseBtn" title="Close workspace panel" aria-label="Close workspace">×</button>
     </div>
     <div class="cs-artifact-body" id="csArtifactBody"></div>
   </section>
@@ -186,11 +193,11 @@
   <!-- Ambient 3D VFX Background (subtle) -->
   <script src="./vfx-engine.js"></script>
   <!-- Load CogniCore synchronously before CogniSphere UI -->
-  <script src="./ai/cogni-core.js?v=2.3"></script>
+  <script src="./ai/cogni-core.js?v=2.6"></script>
   <!-- CogniSphere AI Assistant Platform Frontend -->
-  <script src="./ai/cognisphere-pill.js?v=2.2"></script>
+  <script src="./ai/cognisphere-pill.js?v=3.1"></script>
   <!-- CogniSphere Workspace Controller (Projects, Library, Time-Grouped Search, Tools, Artifacts, Voice/Drag/Stop) -->
-  <script src="./workspace.js?v=2.2"></script>
+  <script src="./workspace.js?v=4.6"></script>
 </body>
 
 </html>

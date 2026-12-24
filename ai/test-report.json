@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-12-22T13:39:14.281Z",
-  "liveMode": true,
-  "passed": 38,
+  "generatedAt": "2026-12-24T13:45:10.169Z",
+  "liveMode": false,
+  "passed": 35,
   "failed": 0,
-  "total": 38,
+  "total": 35,
   "cases": [
     {
       "testId": "GK-01",
@@ -127,7 +127,7 @@
       "category": "Response speed",
       "userInput": "100x analyze + prompt build + quality evaluation loop",
       "expectedBehavior": "Average core intelligence overhead < 5ms per turn",
-      "actualResponse": "0.086ms avg/turn (8.6ms for 100 runs)",
+      "actualResponse": "0.099ms avg/turn (9.9ms for 100 runs)",
       "status": "PASS",
       "improvementRequired": "None"
     },
@@ -217,7 +217,7 @@
       "category": "Real-time dynamic visual intelligence & entity verification",
       "userInput": "TEST 1-9 (SRKR/Temple entity isolation, BST [50..5] vs [100..175], LL [10..40], AI arch, products, map, plain text)",
       "expectedBehavior": "Dynamic BST/LL diagrams from exact numbers, strict entity image isolation, square cards, compact products/maps, zero clutter",
-      "actualResponse": "bst1=true, bst2=true, ll=true, isolation=true",
+      "actualResponse": "linksOnly=true, tigerNoAuto=true, bst1=true, ll=true, isolation=true",
       "status": "PASS",
       "improvementRequired": "None"
     },
@@ -262,7 +262,7 @@
       "category": "Advanced multi-layer memory, personalization & isolation (Upgrade 03)",
       "userInput": "15 Acceptance Tests: prefs | React+Node proj | multi-proj | conflict | decisions | GK iso | delete | user A/B SQLite 403 | DB fail | dedup | stale research | temp turn",
       "expectedBehavior": "All 15 memory rules, SQLite backend user isolation, secret/injection blocks, and graceful DB fallback pass",
-      "actualResponse": "pref=beginner, multiProj=true, conflict=true, bobIso=true, sqlite403=403, stale=51d",
+      "actualResponse": "pref=beginner, multiProj=true, conflict=true, bobIso=true, sqlite403=403, stale=53d",
       "status": "PASS",
       "improvementRequired": "None"
     },
@@ -317,33 +317,6 @@
       "userInput": "Quadratic | Pythagoras | Logic table | Trig | Derivative | Integral | Stats | Plot | YouTube/Vimeo/SRT/XML | SSRF block",
       "expectedBehavior": "All deterministic math solvers, verification checks, SVG plot/geometry specs, subtitle/caption parsers & video SSRF guards pass",
       "actualResponse": "quad=true, deriv=true, integ=true, srt=true, ssrfBlocked=true",
-      "status": "PASS",
-      "improvementRequired": "None"
-    },
-    {
-      "testId": "LIVE-01",
-      "category": "Live General",
-      "userInput": "What is Python? Explain in simple beginner-friendly English ",
-      "expectedBehavior": "200 OK live answer, >=40 chars, quality gate pass, zero portfolio leakage",
-      "actualResponse": "[373ms, http=200, score=10/10] **Python is a high‑level, easy‑to‑read programming language that lets you tell a computer what to do using pl",
-      "status": "PASS",
-      "improvementRequired": "None"
-    },
-    {
-      "testId": "LIVE-02",
-      "category": "Live Educational",
-      "userInput": "Give me a crisp 2-mark answer for DBMS Normalization with on",
-      "expectedBehavior": "200 OK live answer, >=40 chars, quality gate pass, zero portfolio leakage",
-      "actualResponse": "[456ms, http=200, score=10/10] **DBMS Normalization (2‑mark answer)** - **Definition:** Normalization is the systematic process of organizin",
-      "status": "PASS",
-      "improvementRequired": "None"
-    },
-    {
-      "testId": "LIVE-03",
-      "category": "Live Current/Date",
-      "userInput": "Which day is HackOverflow conducted? Mention verified status",
-      "expectedBehavior": "200 OK live answer, >=40 chars, quality gate pass, zero portfolio leakage",
-      "actualResponse": "[263ms, http=200, score=10/10] **HackOverflow — When is it held?** - **Typical day:** Saturday (the event is scheduled on a Saturday to maxi",
       "status": "PASS",
       "improvementRequired": "None"
     }

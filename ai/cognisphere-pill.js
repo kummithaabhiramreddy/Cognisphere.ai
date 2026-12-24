@@ -998,6 +998,12 @@
 
   function loadPageInLeftSlide(targetUrl, afterLoadFn) {
     if (!targetUrl) return false;
+    // Unified Split Workspace routing for all external URLs (desktop & mobile)
+    const cleanTarget = String(targetUrl).trim();
+    if (typeof window.openExternalInWorkspace === 'function' && /^https?:\/\//i.test(cleanTarget)) {
+      window.openExternalInWorkspace(cleanTarget);
+      return true;
+    }
     CogniSplitChrome.ensureShell();
 
     if (window.innerWidth <= 768) {
@@ -8129,11 +8135,10 @@
           if (!visualIntent || !visualIntent.needsVisuals || visualIntent.isPlainTheoryOnly) return empty;
 
           const tasks = {};
-          if (visualIntent.wantsImages) {
+          if (visualIntent.wantsImages && /\b(images?|photos?|pictures?|pics?)\b/i.test(String(query || ''))) {
             tasks.images = this.fetchImages(visualIntent, 4);
           } else if (visualIntent.wantsProducts) {
             tasks.products = this.fetchApiProducts(query);
-            tasks.images = this.fetchDistinctProductGallery(query);
           }
           if (visualIntent.wantsMap) {
             tasks.map = this.fetchMapData(visualIntent);
@@ -8166,25 +8171,35 @@
           const out = [];
           const seen = new Set();
           const retrievedAt = new Date().toISOString().slice(0, 10);
-          const req = Array.isArray(visualIntent.requiredTokens) ? visualIntent.requiredTokens : [];
+          const req = Array.isArray(visualIntent.requiredTokens)
+            ? visualIntent.requiredTokens.map(t => String(t || '').toLowerCase().trim()).filter(Boolean)
+            : [];
+          const core = typeof window !== 'undefined' ? window.CogniCore : null;
           linkVerified.forEach(item => {
             if (!item || !item.url) return;
             let host = '';
             try { host = new URL(item.url).hostname.replace(/^www\./i, ''); } catch (e) { }
             const pageMeta = `${host} ${item.title || ''} ${item.url}`.toLowerCase();
-            if (req.length && !req.some(t => pageMeta.includes(String(t).toLowerCase()))) return;
+            if (req.length && !req.some(t => pageMeta.includes(t))) return;
             const list = Array.isArray(item.images) ? item.images : [];
             list.forEach(imgObj => {
               if (out.length >= 4 || !imgObj || !imgObj.url) return;
               const alt = String(imgObj.alt || '').trim();
               const imgUrl = String(imgObj.url || '').trim();
-              const lowImg = `${alt} ${imgUrl}`.toLowerCase();
-              if (/recruit|client|company|hiring|logo|icon|favicon|badge|avatar|banner-ad|spinner|placeholder/i.test(lowImg)) return;
+              let fileSlug = '';
+              try { fileSlug = decodeURIComponent(new URL(imgUrl).pathname.split('/').pop() || '').replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' '); } catch (e) { }
+              const lowImg = `${alt} ${fileSlug} ${imgUrl}`.toLowerCase();
+              // Reject stock/decorative/slider/generic homepage images (never label them as the institution!)
+              if (/recruit|client|company|hiring|logo|icon|favicon|badge|avatar|banner|slider|carousel|hero|bg[-_]|background|spinner|placeholder|stock|pexels|unsplash|shutterstock|getty|istock|freepik|sport|runner|athlet|paint|brush|palette|collage|poster|flyer|popup|ad[-_]|thumb[-_]?\d|image[-_]?\d+|img[-_]?\d+|dsc[-_]?\d+|whatsapp/i.test(lowImg)) return;
+              const hasRealAlt = alt.length >= 6 && !/^(?:image|img|photo|pic|slide|banner)\s*\d*$/i.test(alt);
+              const altOrFile = `${alt} ${fileSlug}`.toLowerCase();
+              const matchesEntity = req.some(t => altOrFile.includes(t));
+              const matchesCampusTerm = /\b(campus|building|block|library|laboratory|lab|auditorium|main\s*gate|entrance|hostel|classroom|department|seminar\s*hall)\b/i.test(altOrFile);
+              if (!matchesEntity && !(hasRealAlt && matchesCampusTerm)) return;
               if (seen.has(imgUrl)) return;
-              seen.add(imgUrl);
-              out.push({
-                title: alt && !/^image\s*\d*$/i.test(alt) ? alt : `${visualIntent.subject || host} (${out.length + 1})`,
-                subject: visualIntent.subject || host,
+              const candidate = {
+                title: hasRealAlt ? alt : fileSlug.slice(0, 78),
+                description: alt,
                 thumb: imgUrl,
                 orig: imgUrl,
                 source: `Official Site (${host})`,
@@ -8192,7 +8207,10 @@
                 attribution: `Official Website · ${host}`,
                 retrievedAt,
                 verified: true
-              });
+              };
+              if (core && typeof core.scoreImageRelevance === 'function' && !core.scoreImageRelevance(candidate, visualIntent).ok) return;
+              seen.add(imgUrl);
+              out.push(candidate);
             });
           });
           return out;
@@ -8703,27 +8721,29 @@
           return products;
         },
 
-        buildImageCarouselHtml(images, groupId) {
+        // Automatic embedded image display permanently disabled.
+        // Returns clean, verified clickable text links only (never <img> cards/carousels/thumbnails).
+        buildImageCarouselHtml(images, _groupId) {
           if (!Array.isArray(images) || !images.length) return '';
-          const cards = images.slice(0, 5).map((img, idx) =>
-            `<div class="cogni-visual-img-card" title="${escapeHTML(img.title)}" data-lightbox-group="${escapeHTML(groupId)}" data-lb-idx="${idx}" data-full-src="${escapeHTML(img.orig || img.thumb)}" data-caption="${escapeHTML(img.title)}" data-source-url="${escapeHTML(img.sourceUrl || '')}" data-attribution="${escapeHTML([img.attribution, img.retrievedAt ? 'Verified ' + img.retrievedAt : ''].filter(Boolean).join(' · '))}">` +
-              `<img class="cogni-visual-thumb" src="${escapeHTML(img.thumb)}" alt="${escapeHTML(img.title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('.cogni-visual-img-card').style.display='none'">` +
-            `</div>`
-          ).join('');
-          return `<div class="cogni-visual-carousel" data-lightbox-group="${escapeHTML(groupId)}">${cards}</div>`;
+          const rows = images.slice(0, 5).map((img) => {
+            const href = String(img && (img.orig || img.thumb || img.sourceUrl) || '').trim();
+            if (!href || !/^https?:\/\//i.test(href)) return '';
+            const safeHref = escapeHTML(href);
+            const title = escapeHTML(String(img.title || 'View image').slice(0, 90));
+            const srcNote = img.source ? ` <span style="color:#64748b;font-size:11.5px;">(${escapeHTML(img.source)})</span>` : '';
+            return `<div style="margin-bottom:4px;display:flex;align-items:flex-start;gap:7px;"><span style="color:#00e676;flex-shrink:0;">•</span><span><a href="${safeHref}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image: ${title} ↗</a>${srcNote}</span></div>`;
+          }).filter(Boolean).join('');
+          if (!rows) return '';
+          return `<div class="cogni-image-links-block" style="margin:8px 0 6px;padding:8px 10px;border-left:2px solid rgba(56,189,248,0.45);background:rgba(56,189,248,0.05);border-radius:0 8px 8px 0;"><div style="font-size:12px;font-weight:600;color:#cbd5e1;margin-bottom:5px;">Verified image links (click to open):</div>${rows}</div>`;
         },
 
         buildProductCarouselHtml(products, groupId) {
           if (!Array.isArray(products) || !products.length) return '';
           const cards = products.map((p, idx) => {
             const payload = escapeHTML(JSON.stringify(p));
-            const imgHtml = p.thumb
-              ? `<img src="${escapeHTML(p.thumb)}" alt="${escapeHTML(p.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'">`
-              : `<span style="color:#64748b;font-size:11px;font-weight:600;">${escapeHTML(p.brand)}</span>`;
             const discountHtml = p.discount ? `<span class="cogni-product-discount">${escapeHTML(p.discount)}</span>` : '';
             const ratingHtml = p.rating ? `<div class="cogni-product-rating">★ ${escapeHTML(p.rating)}</div>` : '';
             return `<div class="cogni-product-card" data-product-group="${escapeHTML(groupId)}" data-product-idx="${idx}" data-product-payload="${payload}">` +
-              `<div class="cogni-product-img-wrap">${imgHtml}</div>` +
               `<div class="cogni-product-body">` +
                 `<div class="cogni-product-brand-row"><span class="cogni-product-brand">${escapeHTML(p.brand)}</span><span class="cogni-product-market">${escapeHTML(p.marketplace || 'Store')}</span></div>` +
                 `<div class="cogni-product-name" title="${escapeHTML(p.name)}">${escapeHTML(p.name)}</div>` +
@@ -8790,7 +8810,8 @@
         ensureLightboxEl() {
           if (typeof document === 'undefined') return null;
           let el = document.getElementById('cogniVisualLightbox');
-          const host = document.getElementById('askCognispherePillDropdown') || document.body;
+          const wsPanel = document.getElementById('csArtifactPanel');
+          const host = wsPanel || document.getElementById('askCognispherePillDropdown') || document.body;
           if (el) {
             if (host && el.parentElement !== host) host.appendChild(el);
             return el;
@@ -8812,7 +8833,7 @@
               `</div>` +
             `</div>` +
             `<div class="cogni-lightbox-stage"></div>` +
-            `<div class="cogni-lightbox-foot"><span class="cogni-lb-attr"></span><a class="cogni-lb-src-link" target="_blank" rel="noopener noreferrer">Open source ↗</a></div>` +
+            `<div class="cogni-lightbox-foot"><span class="cogni-lb-attr"></span><a class="cogni-lb-src-link" rel="noopener noreferrer">Open source ↗</a></div>` +
           `</div>`;
             if (el.dataset.lbBound !== '1') {
               el.dataset.lbBound = '1';
@@ -8889,6 +8910,12 @@
         renderLightboxStage() {
           const el = this.ensureLightboxEl();
           if (!el) return;
+          if (document.getElementById('csArtifactPanel') && el.parentElement && el.parentElement.id === 'csArtifactPanel') {
+            const modalBg = document.getElementById('csModalBackdrop');
+            if (modalBg) modalBg.classList.remove('open');
+            document.body.classList.remove('cs-panel-docked');
+            document.body.classList.add('cs-artifact-open', 'cs-lightbox-docked');
+          }
           const mode = this._lbState.mode || 'image';
           const stage = el.querySelector('.cogni-lightbox-stage');
           const attrEl = el.querySelector('.cogni-lb-attr');
@@ -9163,6 +9190,9 @@
           if (typeof document === 'undefined') return;
           const el = document.getElementById('cogniVisualLightbox');
           if (el) el.classList.remove('open');
+          if (document.body.classList.contains('cs-lightbox-docked')) {
+            document.body.classList.remove('cs-lightbox-docked', 'cs-artifact-open');
+          }
           const chatBodyEl = document.getElementById('cogniAiChatBody');
           if (chatBodyEl && typeof this._lbState.savedScroll === 'number') {
             chatBodyEl.scrollTop = this._lbState.savedScroll;
@@ -9686,7 +9716,9 @@
         async researchCollegeOrg(subject, linkVerified = []) {
           const today = new Date().toISOString().slice(0, 10);
           const isSrkr = /srkr|ramakrishnam/i.test(subject);
-          const srkrUrl = (linkVerified[0] && linkVerified[0].url) || 'https://www.srkrec.edu.in/';
+          const srkrUrl = isSrkr
+            ? ((linkVerified[0] && linkVerified[0].url) || 'https://www.srkrec.edu.in/')
+            : ((linkVerified[0] && linkVerified[0].url) || '');
           const siteText = linkVerified.map(v => `${v.title || ''} ${(v.headings || []).join(' ')} ${v.excerpt || ''}`).join('\n');
 
           const deptList = [];
@@ -9849,9 +9881,7 @@
         renderProfileCardHtml(it, isExtra = false) {
           const payload = escapeHTML(JSON.stringify(it));
           const initials = escapeHTML((it.name || '?').split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?');
-          const av = it.thumb
-            ? `<img class="cogni-profile-avatar" src="${escapeHTML(it.thumb)}" alt="${escapeHTML(it.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.outerHTML='<div class=\\'cogni-profile-avatar\\'>${initials}</div>'">`
-            : `<div class="cogni-profile-avatar" title="No verified portrait found">${initials}</div>`;
+          const av = `<div class="cogni-profile-avatar">${initials}</div>`;
           return `<div class="cogni-profile-card${isExtra ? ' is-extra' : ''}"${isExtra ? ' style="display:none;"' : ''} data-profile-payload="${payload}">` +
             av +
             `<div class="cogni-profile-meta">` +
@@ -9958,7 +9988,7 @@
             `<button type="button" class="cogni-design-tab${ly === cur ? ' active' : ''}" data-layout="${escapeHTML(ly)}">${escapeHTML(this.layoutLabel(ly))}</button>`
           ).join('');
           const srcHtml = (design.sources || []).slice(0, 2).map(s =>
-            `<a href="${escapeHTML(s.url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(s.name)} ↗</a>`
+            `<a href="${escapeHTML(s.url)}" rel="noopener noreferrer">${escapeHTML(s.name)} ↗</a>`
           ).join(' · ');
           const limHtml = design.limitations ? `<span style="color:#fbbf24;">Note: ${escapeHTML(design.limitations)}</span>` : '';
           const canSvg = (design.availableLayouts || []).includes('network');
@@ -10567,7 +10597,7 @@
             framesStripHtml +
             `<div class="cogni-video-actions">` +
               (hasTs ? `<button type="button" class="cogni-video-action-btn cogni-video-toggle-transcript">View Transcript (${segs.length})</button>` : '') +
-              (videoData.url ? `<a href="${escapeHTML(videoData.url)}" target="_blank" rel="noopener noreferrer" class="cogni-video-action-btn" onclick="event.preventDefault(); window.loadPageInLeftSlide('${escapeHTML(videoData.url)}');">Open Video ↗</a>` : '') +
+              (videoData.url ? `<a href="${escapeHTML(videoData.url)}" rel="noopener noreferrer" class="cogni-video-action-btn" onclick="event.preventDefault(); if (window.openExternalInWorkspace) window.openExternalInWorkspace('${escapeHTML(videoData.url)}', '${escapeHTML(videoData.title || 'Video')}', 'video');">Open Video ↗</a>` : '') +
               `<button type="button" class="cogni-copy-card-btn" title="Copy Summary" data-copy-toast="Video summary copied">${COGNI_ICONS.copy}<span>Copy Summary</span></button>` +
             `</div>` +
             (hasTs
@@ -10956,7 +10986,9 @@
           const inlineMd = s => escapeHTML(s)
             .replace(/&lt;br\s*\/?&gt;/gi, '<br>')
             .replace(/`([^`]+)`/g, '<code style="background:rgba(0,230,118,0.12);color:#00e676;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12px;">$1</code>')
-            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">$1 ↗</a>')
+            .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => `<a href="${url}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image: ${alt || 'Image'} ↗</a>`)
+            .replace(/(^|\n)(https?:\/\/[^\s<>"]+\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?[^\s<>"]*)?)(?=\n|$)/gi, (_, pre, url) => `${pre}<a href="${url}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image ↗</a>`)
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">$1 ↗</a>')
             .replace(/\*\*([^*]+)\*\*/g, '<strong style="color:#ffffff;">$1</strong>')
             .replace(/(?<![\w\\])\*([^*\n]+)\*(?![\w*])/g, '<em>$1</em>')
             .replace(/@@COGNIMATH_(\d+)@@/g, (_, idx) => mathExtract.mathBlocks[Number(idx)] || '');
@@ -10992,7 +11024,9 @@
             .replace(/^\s*(?:---+|___+|\*\*\*+)\s*$/gm, '<hr style="border:none;border-top:1px solid rgba(255,255,255,0.1);margin:10px 0;">')
             .replace(/^\s*&gt;\s+(.+)$/gm, '<blockquote style="margin:6px 0;padding:6px 10px;border-left:2px solid #00e676;background:rgba(0,230,118,0.06);color:#cbd5e1;border-radius:0 6px 6px 0;">$1</blockquote>')
             .replace(/`([^`]+)`/g, '<code style="background:rgba(0,230,118,0.12);color:#00e676;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12px;">$1</code>')
-            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">$1 ↗</a>')
+            .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => `<a href="${url}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image: ${alt || 'Image'} ↗</a>`)
+            .replace(/(^|\n)(https?:\/\/[^\s<>"]+\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?[^\s<>"]*)?)(?=\n|$)/gi, (_, pre, url) => `${pre}<a href="${url}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image ↗</a>`)
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">$1 ↗</a>')
             .replace(/\*\*([^*]+)\*\*/g, '<strong style="color:#ffffff;">$1</strong>')
             .replace(/(?<![\w\\])\*([^*\n]+)\*(?![\w*])/g, '<em>$1</em>')
             .replace(/^\s*(\d+)\.\s+(.+)$/gm, '<div style="margin-bottom:5px;display:flex;align-items:flex-start;gap:8px;"><span style="color:#38bdf8;flex-shrink:0;font-weight:600;">$1.</span><span>$2</span></div>')
@@ -11049,7 +11083,7 @@
                   }
                   const label = (s.label || host).slice(0, 24);
                   const fav = `https://www.google.com/s2/favicons?sz=32&domain=${encodeURIComponent(host)}`;
-                  return `<span class="cogni-micro-src-item"><a href="${escapeHTML(s.url)}" target="_blank" rel="noopener noreferrer" class="cogni-micro-src-chip" title="${escapeHTML(s.title || s.url)}" onclick="event.preventDefault(); window.loadPageInLeftSlide('${escapeHTML(s.url)}');">
+                  return `<span class="cogni-micro-src-item"><a href="${escapeHTML(s.url)}" rel="noopener noreferrer" class="cogni-micro-src-chip" title="${escapeHTML(s.title || s.url)}" onclick="event.preventDefault(); window.loadPageInLeftSlide('${escapeHTML(s.url)}');">
                     <img src="${escapeHTML(fav)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'">
                     <span class="cogni-micro-src-host">${escapeHTML(label)}</span>
                   </a><button type="button" class="cogni-copy-url-btn" data-copy-url="${escapeHTML(s.url)}" data-copy-toast="Link copied" title="Copy link (${escapeHTML(host)})" aria-label="Copy link">${copyUrlIconSvg}</button></span>`;
@@ -11243,6 +11277,10 @@
                     if (obj.type === 'token' && typeof obj.text === 'string') {
                       streamAccum += obj.text;
                       if (opts && typeof opts.onStreamChunk === 'function') opts.onStreamChunk(obj.text, streamAccum);
+                    } else if (obj.type === 'stream_reset') {
+                      streamAccum = '';
+                      finalTxt = '';
+                      if (opts && typeof opts.onStreamReset === 'function') opts.onStreamReset(obj);
                     } else if (obj.type === 'final' && typeof obj.text === 'string') {
                       finalTxt = obj.text;
                     } else if ((obj.type === 'stage' || obj.type === 'provider') && opts && typeof opts.onBackendEvent === 'function') {
@@ -11449,8 +11487,17 @@
               };
 
               let res;
+              const streamEndpoint = (typeof window !== 'undefined' && typeof window.COGNI_SEARCH_STREAM_URL === 'string')
+                ? window.COGNI_SEARCH_STREAM_URL.trim()
+                : '';
+              if (!/^https?:\/\//i.test(streamEndpoint)) {
+                cleanupTimers();
+                const err = new Error('search_stream_disabled');
+                err.status = 404;
+                throw err;
+              }
               try {
-                res = await fetch('https://cognisphereai.vercel.app/api/search-stream', {
+                res = await fetch(streamEndpoint, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({

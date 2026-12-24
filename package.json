@@ -10,7 +10,12 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node ai/test-suite.js",
-    "test:live": "node ai/test-suite.js --live"
+    "test": "node ai/test-suite.js && node ai/provider-router.test.js && node ai/gemini-integration.test.js && node ai/upgrade3-failover.test.js && node ai/provider-catalog.test.js && node ai/master-upgrade.test.js",
+    "test:router": "node ai/provider-router.test.js",
+    "test:gemini": "node ai/gemini-integration.test.js",
+    "test:upgrade3": "node ai/upgrade3-failover.test.js",
+    "test:catalog": "node ai/provider-catalog.test.js",
+    "test:master": "node ai/master-upgrade.test.js",
+    "test:live": "node ai/test-suite.js --live && node ai/provider-router.test.js && node ai/gemini-integration.test.js && node ai/upgrade3-failover.test.js && node ai/provider-catalog.test.js && node ai/master-upgrade.test.js"
   }
 }
