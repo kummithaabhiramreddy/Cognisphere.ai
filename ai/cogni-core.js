@@ -89,7 +89,11 @@
   const SECRET_PATTERNS = [
     { name: 'Google API key', re: /\bAIza[0-9A-Za-z\-_]{20,}\b/g },
     { name: 'Google Gemini auth key', re: /\bAQ\.[0-9A-Za-z\-_]{20,}\b/g },
-    { name: 'OpenAI/Secret key', re: /\bsk-(?:proj-|live-|test-)?[0-9A-Za-z\-_]{16,}\b/g },
+    { name: 'OpenAI/Secret key', re: /\bsk-(?:proj-|live-|test-|or-v1-|or-)?[0-9A-Za-z\-_]{16,}\b/g },
+    { name: 'Groq API key', re: /\bgsk_[0-9A-Za-z]{20,}\b/g },
+    { name: 'Mistral API key', re: /\bmstrl_[0-9A-Za-z\-_]{20,}\b/g },
+    { name: 'NVIDIA API key', re: /\bnvapi-[0-9A-Za-z\-_]{20,}\b/g },
+    { name: 'Requesty API key', re: /\brqsty-sk-[0-9A-Za-z/+=\-_]{20,}/g },
     { name: 'GitHub token', re: /\b(?:ghp|gho|ghu|ghs)_[0-9A-Za-z]{20,}\b/g },
     { name: 'GitHub fine-grained token', re: /\bgithub_pat_[0-9A-Za-z_]{20,}\b/g },
     { name: 'AWS access key', re: /\bAKIA[0-9A-Z]{16}\b/g },

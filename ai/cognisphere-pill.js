@@ -374,18 +374,21 @@
         const shell = document.getElementById('cogniPageSlideShell');
         const splitOpen = Boolean(shell && shell.dataset.active === 'true');
         const active = this.getActiveTab();
-        sessionStorage.setItem(COGNI_CHROME_SPLIT_STATE_KEY, JSON.stringify({
-          splitOpen,
-          activeUrl: active ? active.url : '',
-          tabs: this.tabs.map(t => ({
+        const persistableTabs = this.tabs
+          .filter(t => t && t.url && !/^blob:/i.test(String(t.url).trim()))
+          .map(t => ({
             id: t.id,
             url: t.url,
             title: t.title,
-            history: t.history,
+            history: (Array.isArray(t.history) ? t.history : []).filter(u => !/^blob:/i.test(String(u || '').trim())),
             histIdx: t.histIdx,
             isCrossOrigin: /^https?:/i.test(t.url) && !t.url.startsWith(window.location.origin),
             isBlockedExternal: Boolean(t.isBlockedExternal)
-          }))
+          }));
+        sessionStorage.setItem(COGNI_CHROME_SPLIT_STATE_KEY, JSON.stringify({
+          splitOpen: splitOpen && persistableTabs.length > 0,
+          activeUrl: active && !/^blob:/i.test(String(active.url || '').trim()) ? active.url : '',
+          tabs: persistableTabs
         }));
       } catch (e) { }
     },
@@ -398,8 +401,10 @@
         if (!st || !st.splitOpen) return false;
         const safeTabs = (Array.isArray(st.tabs) ? st.tabs : []).filter(t => {
           if (!t || !t.url) return false;
+          if (/^blob:/i.test(String(t.url).trim())) return false;
           try {
             const parsed = new URL(t.url, window.location.href);
+            if (parsed.protocol === 'blob:') return false;
             if (parsed.origin !== window.location.origin && FRAME_BLOCKED_HOST_RE.test(parsed.hostname)) return false;
           } catch (e) { }
           return true;
@@ -1000,6 +1005,7 @@
     if (!targetUrl) return false;
     // Unified Split Workspace routing for all external URLs (desktop & mobile)
     const cleanTarget = String(targetUrl).trim();
+    if (/^blob:/i.test(cleanTarget)) return false;
     if (typeof window.openExternalInWorkspace === 'function' && /^https?:\/\//i.test(cleanTarget)) {
       window.openExternalInWorkspace(cleanTarget);
       return true;

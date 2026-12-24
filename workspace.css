@@ -667,8 +667,19 @@ body.cogni-chatgpt-app:not(.cogni-has-external-tab) .ask-cognisphere-dropdown.mi
   flex-direction: column !important;
   justify-content: space-between !important;
   background:
-    radial-gradient(ellipse 86% 56% at 50% 24%, rgba(28, 44, 78, 0.34) 0%, rgba(18, 28, 52, 0.2) 44%, #0f1014 78%) !important;
+    radial-gradient(ellipse 86% 56% at 50% 24%, rgba(28, 44, 78, 0.34) 0%, rgba(18, 28, 52, 0.2) 44%, #0f1014 78%),
+    #0f1014 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   transition: left 0.22s cubic-bezier(0.22, 1, 0.36, 1), right 0.22s cubic-bezier(0.22, 1, 0.36, 1), width 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+/* Never let the legacy split-browser shell or dead blob iframes bleed behind full-screen chat home */
+body.cogni-chatgpt-app:not(.cogni-has-external-tab) #cogniPageSlideShell,
+body.cogni-chatgpt-app:not(.cogni-has-external-tab) #cogniPageSlideFrame {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 body.cogni-chatgpt-app.cs-sidebar-collapsed:not(.cogni-has-external-tab) .ask-cognisphere-dropdown,

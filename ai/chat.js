@@ -283,7 +283,10 @@ function createOpenAICompatibleAdapter(spec = {}) {
       const model = modelOverride || getDefaultModel();
       const sig = linkTimeoutSignal(timeoutMs, null);
       try {
-        const url = isUrlBased
+        // Providers with slash-containing model IDs (e.g. qwen/qwen3.8-27b, openrouter/free, google/gemma-4-31b-it)
+        // or gateways that omit GET /models/:id (OpenRouter, Requesty) must verify against GET /models.
+        const useModelListEndpoint = isUrlBased || model.includes('/') || id === 'openrouter' || id === 'requesty';
+        const url = useModelListEndpoint
           ? `${base}/models`
           : `${base}/models/${encodeURIComponent(model)}`;
         const r = await getFetch()(url, {
@@ -296,6 +299,15 @@ function createOpenAICompatibleAdapter(spec = {}) {
           throw makeHttpError(id, r, errBody);
         }
         const j = await r.json().catch(() => ({}));
+        if (useModelListEndpoint && !isUrlBased && Array.isArray(j.data)) {
+          const isVirtualRouter = (id === 'openrouter' && model === 'openrouter/free');
+          const found = isVirtualRouter || j.data.some((m) => m && m.id === model);
+          if (!found) {
+            const err = new Error(`${id}_404 Model not found: ${model}`);
+            err.status = 404;
+            throw err;
+          }
+        }
         return {
           ok: true,
           model: j.id || model,
