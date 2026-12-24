@@ -5041,19 +5041,122 @@
             sendUserMessage(q);
           } else if (op === 'speak') {
             try {
-              if (window.speechSynthesis && window.speechSynthesis.speaking) {
+              const resetSpeakBtns = () => {
+                document.querySelectorAll('.cogni-msg-action-btn[data-op="speak"]').forEach(b => {
+                  b.innerHTML = `${COGNI_ICONS.speaker}<span>Listen</span>`;
+                });
+              };
+              if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+                window.__cogniSpeechToken = (window.__cogniSpeechToken || 0) + 1;
                 window.speechSynthesis.cancel();
-                botBtn.innerHTML = `${COGNI_ICONS.speaker}<span>Listen</span>`;
+                resetSpeakBtns();
                 return;
               }
-              const speechText = getMainAnswerText();
-              if (window.speechSynthesis && speechText) {
-                const utter = new SpeechSynthesisUtterance(speechText.slice(0, 1200));
-                utter.onend = () => { botBtn.innerHTML = `${COGNI_ICONS.speaker}<span>Listen</span>`; };
-                botBtn.innerHTML = '<span>Stop</span>';
-                window.speechSynthesis.speak(utter);
-              } else {
+              const rawSpeech = getMainAnswerText();
+              if (!window.speechSynthesis || !rawSpeech) {
                 showCogniToast('Speech playback unavailable');
+                return;
+              }
+              // Strip markdown/URL clutter so the voice reads clean spoken sentences
+              const cleanSpeech = String(rawSpeech)
+                .replace(/```[\s\S]*?```/g, ' Code block omitted. ')
+                .replace(/`([^`]+)`/g, '$1')
+                .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+                .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+                .replace(/https?:\/\/\S+/g, '')
+                .replace(/[#*_~|>]+/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 4000);
+              if (!cleanSpeech) {
+                showCogniToast('Nothing to read aloud');
+                return;
+              }
+
+              const hasTeluguScript = /[\u0C00-\u0C7F]/.test(cleanSpeech);
+              const pickTeluguFemaleVoice = (voices) => {
+                const list = Array.isArray(voices) ? voices : [];
+                const isMale = (v) => /\b(mohan|ravi|prabhat|rishi|david|mark|george|daniel|alex|fred|thomas|guy|christopher|eric|ryan|male|man)\b/i.test(`${v.name} ${v.voiceURI}`);
+                const isFemale = (v) => /\b(shruti|shruthi|neeraja|neerja|heera|kavya|sravani|padma|chitra|priya|ananya|swara|veena|divya|lakshmi|sita|vani|aria|jenny|zira|samantha|victoria|karen|moira|tessa|female|woman)\b/i.test(`${v.name} ${v.voiceURI}`);
+                const teVoices = list.filter(v => /^te(-|_|$)/i.test(String(v.lang || '')) || /\btelugu|తెలుగు\b/i.test(String(v.name || '')));
+                // 1. Telugu female voice (or Google తెలుగు, which is female)
+                const teFemale = teVoices.find(v => !isMale(v) && (isFemale(v) || /google/i.test(v.name)));
+                if (teFemale) return { voice: teFemale, lang: teFemale.lang || 'te-IN', kind: 'te-female' };
+                // 2. Any non-male Telugu voice
+                const teNonMale = teVoices.find(v => !isMale(v));
+                if (teNonMale) return { voice: teNonMale, lang: teNonMale.lang || 'te-IN', kind: 'te' };
+                // 3. Fallback: Indian English female voice (preserves Indian accent/pronunciation over US male)
+                const inVoices = list.filter(v => /(-|_)IN$/i.test(String(v.lang || '')));
+                const inFemale = inVoices.find(v => !isMale(v) && (isFemale(v) || /google/i.test(v.name))) || inVoices.find(v => !isMale(v));
+                if (inFemale) return { voice: inFemale, lang: hasTeluguScript ? 'te-IN' : (inFemale.lang || 'en-IN'), kind: 'in-female' };
+                // 4. Last fallback: any female voice (never default to English male if a female voice exists)
+                const anyFemale = list.find(v => !isMale(v) && isFemale(v)) || list.find(v => !isMale(v));
+                if (anyFemale) return { voice: anyFemale, lang: hasTeluguScript ? 'te-IN' : (anyFemale.lang || 'en-IN'), kind: 'female-fallback' };
+                return { voice: null, lang: 'te-IN', kind: 'none' };
+              };
+
+              const startSpeaking = (voices) => {
+                const token = (window.__cogniSpeechToken = (window.__cogniSpeechToken || 0) + 1);
+                const picked = pickTeluguFemaleVoice(voices);
+                if (picked.kind === 'in-female' || picked.kind === 'female-fallback' || picked.kind === 'none') {
+                  showCogniToast(
+                    picked.kind === 'in-female'
+                      ? 'Telugu voice not installed — using Indian female voice'
+                      : 'Install Telugu (India) voice in Windows/Chrome for native Telugu accent'
+                  );
+                }
+                resetSpeakBtns();
+                botBtn.innerHTML = '<span>Stop</span>';
+                // Chunk long responses into natural sentences so cloud voices don't stall mid-answer
+                const sentences = cleanSpeech.match(/[^.!?।\n]+[.!?।]*/g) || [cleanSpeech];
+                const chunks = [];
+                let buf = '';
+                sentences.forEach(s => {
+                  const t = s.trim();
+                  if (!t) return;
+                  if ((buf + ' ' + t).trim().length > 220 && buf) {
+                    chunks.push(buf.trim());
+                    buf = t;
+                  } else {
+                    buf = (buf + ' ' + t).trim();
+                  }
+                });
+                if (buf) chunks.push(buf);
+
+                let idx = 0;
+                const speakNext = () => {
+                  if (token !== window.__cogniSpeechToken) return;
+                  if (idx >= chunks.length) {
+                    resetSpeakBtns();
+                    return;
+                  }
+                  const utter = new SpeechSynthesisUtterance(chunks[idx++]);
+                  utter.lang = picked.lang;
+                  if (picked.voice) utter.voice = picked.voice;
+                  utter.rate = hasTeluguScript ? 0.94 : 0.96;
+                  utter.pitch = 1.05;
+                  utter.onend = () => speakNext();
+                  utter.onerror = () => {
+                    if (token === window.__cogniSpeechToken) resetSpeakBtns();
+                  };
+                  window.speechSynthesis.speak(utter);
+                };
+                window.speechSynthesis.cancel();
+                speakNext();
+              };
+
+              const readyVoices = window.speechSynthesis.getVoices();
+              if (readyVoices && readyVoices.length) {
+                startSpeaking(readyVoices);
+              } else {
+                let started = false;
+                const runOnce = () => {
+                  if (started) return;
+                  started = true;
+                  startSpeaking(window.speechSynthesis.getVoices());
+                };
+                window.speechSynthesis.onvoiceschanged = runOnce;
+                setTimeout(runOnce, 350);
               }
             } catch (err) { }
           }
