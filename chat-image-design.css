@@ -1,0 +1,232 @@
+/* ==========================================================================
+   CogniSphere AI — ChatGPT-Style Direct Inline Image Generation Styles
+   NO Image Studio card, NO prompt editor, NO dropdowns inside chat.
+   Strict Monochrome Dark Theme (#000000 chat surface / subtle #2A2A2A border)
+   ========================================================================== */
+
+.cid-msg-wrap {
+  width: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  margin: 8px 0 16px;
+}
+
+.cid-user-row {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.cid-user-bubble {
+  max-width: min(82%, 680px);
+  padding: 10px 15px;
+  border-radius: 18px;
+  background: #252525;
+  border: 1px solid #353535;
+  color: #F5F5F5;
+  font-size: 14.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.cid-user-ref-thumb {
+  display: block;
+  width: 84px;
+  height: 84px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid #404040;
+  margin-bottom: 8px;
+}
+
+.cid-bot-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.cid-status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: #C8C8C8;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 2px 0;
+}
+
+.cid-status-line.is-error {
+  color: #F0F0F0;
+  background: #1C1C1C;
+  border: 1px solid #3A3A3A;
+  border-radius: 12px;
+  padding: 10px 14px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cid-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #444444;
+  border-top-color: #F5F5F5;
+  animation: cidSpin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes cidSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* Compact inline generated image thumbnail — click to open full-resolution workspace */
+.cid-image-frame {
+  position: relative;
+  display: block;
+  width: auto;
+  max-width: min(100%, 240px);
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #2E2E2E;
+  background: #121212;
+  padding: 0;
+  margin: 0;
+  cursor: zoom-in;
+  line-height: 0;
+}
+
+.cid-image-frame.is-landscape {
+  max-width: min(100%, 280px);
+}
+
+.cid-image-frame.is-portrait {
+  max-width: min(100%, 200px);
+}
+
+.cid-image-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+  transition: transform 0.2s ease;
+}
+
+.cid-image-frame:hover img {
+  transform: scale(1.012);
+}
+
+/* Minimal monochrome action row below generated image */
+.cid-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cid-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #A8A8A8;
+  font-family: inherit;
+  font-size: 12.2px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.cid-action-btn:hover:not(:disabled) {
+  background: #1E1E1E;
+  border-color: #343434;
+  color: #F5F5F5;
+}
+
+.cid-action-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+.cid-retry-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid #4A4A4A;
+  background: #282828;
+  color: #F5F5F5;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cid-retry-btn:hover {
+  background: #363636;
+}
+
+/* Optional collapsible prompt disclosure AFTER image generation */
+.cid-prompt-reveal {
+  width: 100%;
+  max-width: min(100%, 640px);
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: #141414;
+  border: 1px solid #2A2A2A;
+  color: #C8C8C8;
+  font-size: 12.5px;
+  line-height: 1.55;
+  box-sizing: border-box;
+}
+
+.cid-prompt-reveal[hidden] {
+  display: none;
+}
+
+.cid-caption-note {
+  font-size: 12px;
+  color: #8E8E8E;
+  line-height: 1.45;
+  max-width: min(100%, 640px);
+}
+
+.cid-clarify-text {
+  color: #E2E2E2;
+  font-size: 14.5px;
+  line-height: 1.65;
+  padding: 2px 0;
+}
+
+@media (max-width: 640px) {
+  .cid-image-frame {
+    max-width: 210px;
+    width: auto;
+  }
+  .cid-image-frame.is-landscape {
+    max-width: 250px;
+    width: auto;
+  }
+  .cid-image-frame.is-portrait {
+    max-width: 180px;
+    width: auto;
+  }
+  .cid-actions-row {
+    gap: 4px;
+  }
+  .cid-action-btn {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+}

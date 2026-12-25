@@ -270,7 +270,7 @@ const INFO_QUESTION_RE = /^(?:what\s+(?:is|are)|how\s+(?:does|do|to\s+learn|can\
 
 const EDIT_INTENT_RE = /\b(?:change\s+(?:the\s+)?(?:background|lighting|sky|color|clothes|clothing|outfit|hair|style|mood|time|season)|replace\s+(?:the\s+)?background|remove\s+(?:the\s+)?(?:object|person|people|text|watermark|clutter|background)|add\s+(?:a|an|some|the)\s+[a-z]|make\s+(?:it|this|the\s+image|the\s+photo)\s+(?:more\s+)?(?:realistic|cinematic|brighter|darker|anime|colorful|vintage|sharper|minimalist|3d|dramatic|night|rainy|snowy)|transform\s+(?:my|this|the)\s+(?:photo|image|picture)|convert\s+(?:it|this|the\s+image)\s+to|restore\s+(?:this|my|the)\s+(?:old\s+)?photo|edit\s+(?:this|the|my)\s+(?:image|photo|picture))\b/i;
 
-const GENERATE_INTENT_RE = /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render|design|illustrate|produce|craft)\s+(?:me\s+)?(?:an?\s+|the\s+|some\s+)?(?:ai\s+|realistic\s+|cinematic\s+|professional\s+|minimalist\s+|anime\s+|3d\s+|digital\s+|detailed\s+|high[- ]quality\s+|beautiful\s+|modern\s+|vintage\s+|cute\s+|epic\s+|dark\s+|futuristic\s+|watercolor\s+|oil\s+|educational\s+|scientific\s+|couple\s+|portrait\s+)*(?:image|picture|photo|photograph|portrait|illustration|artwork|poster|logo|icon|emblem|banner|wallpaper|infographic|graphic|render|sketch|painting|avatar|character|mockup|ui\s+concept|brand\s+mark|book\s+cover|album\s+cover|thumbnail|flyer|card\s+design)\b/i;
+const GENERATE_INTENT_RE = /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render|design|illustrate|produce|craft)\s+(?:me\s+)?(?:an?\s+|the\s+|some\s+)?(?:ai\s+|realistic\s+|cinematic\s+|professional\s+|minimalist\s+|anime\s+|3d\s+|digital\s+|detailed\s+|high[- ]quality\s+|beautiful\s+|modern\s+|vintage\s+|cute\s+|epic\s+|dark\s+|futuristic\s+|watercolor\s+|oil\s+|educational\s+|scientific\s+|couple\s+|college\s+|company\s+|website\s+|mirror\s+|portrait\s+)*(?:image|picture|photo|photograph|portrait|selfie|illustration|artwork|poster|logo|icon|emblem|banner|wallpaper|infographic|graphic|render|sketch|painting|avatar|character|mockup|ui\s+concept|brand\s+mark|book\s+cover|album\s+cover|thumbnail|flyer|profile\s+picture|card\s+design)\b/i;
 
 function detectImageIntent(rawText, opts = {}) {
   const txt = String(rawText || '').replace(/\s+/g, ' ').trim();
@@ -505,7 +505,8 @@ function buildStructuredPrompt(rawPrompt, opts = {}) {
     pushUnique(`render exact text ${constraints.quotedTexts.map((t) => `"${t}"`).join(', ')} clearly and accurately with clean spacing`);
   }
 
-  const enhanced = additions.length ? `${core}. ${additions.join(', ')}` : core;
+  const cleanCore = String(core || '').replace(/[.!?,;\s]+$/, '');
+  const enhanced = additions.length ? `${cleanCore}. ${additions.join(', ')}` : cleanCore;
 
   return {
     original: base,
@@ -592,6 +593,130 @@ function getPromptConfigCatalog() {
   };
 }
 
+/* ==========================================================================
+   CONVERSATIONAL PROMPT REFINEMENT (Preserves approved details!)
+   ========================================================================== */
+function buildLlmRefineInstruction(opts = {}) {
+  const categoryLabel = (CATEGORY_PROFILES[opts.category] || CATEGORY_PROFILES.photorealistic).label;
+  const styleLabel = (STYLE_PRESETS[opts.style] || STYLE_PRESETS.auto).label;
+  return [
+    'You are CogniSphere AI Creative Director performing an incremental conversational update to an existing image-generation prompt.',
+    `Category: ${categoryLabel}. Target style: ${styleLabel}.`,
+    opts.editMode ? 'Mode: image-to-image editing. Preserve subject identity, pose, and unchanged elements.' : 'Mode: text-to-image prompt refinement.',
+    'Strict rules:',
+    '1. PRESERVE every previously approved detail (subject, count, face/identity, clothing, pose, colors, quoted text, lighting, setting, lens) UNLESS the new user instruction explicitly replaces that specific detail.',
+    '2. Seamlessly integrate the new user instruction directly into the prompt.',
+    '3. Do NOT restart from scratch. Do NOT drop prior background/lighting/style instructions when adding a different attribute.',
+    '4. Output ONLY the single updated final prompt text. No preamble, no markdown, no bullets, no surrounding quotes.',
+  ].join('\n');
+}
+
+function mergePromptIncrementally(currentPrompt, instruction, opts = {}) {
+  const cur = String(currentPrompt || '').replace(/\s+/g, ' ').trim();
+  const inst = String(instruction || '').replace(/\s+/g, ' ').trim();
+  if (!cur) return buildStructuredPrompt(inst, opts).enhanced;
+  if (!inst) return cur;
+
+  let updated = cur;
+  const lowInst = inst.toLowerCase();
+
+  // Replace existing background clause cleanly if user explicitly changes background
+  if (/\b(?:change|replace|swap|switch)\s+(?:the\s+)?background\s+(?:to|with)\s+/i.test(inst)) {
+    const newBg = inst.replace(/^[\s\S]*?\b(?:change|replace|swap|switch)\s+(?:the\s+)?background\s+(?:to|with)\s+/i, '').replace(/[.!]+$/, '').trim();
+    if (newBg) {
+      if (/\bbackground\s*[:of]*\s+[^.,;]+/i.test(updated)) {
+        updated = updated.replace(/\bbackground\s+(?:is\s+|of\s+|features\s+)?[^.,;]+/i, `background set in ${newBg}`);
+      } else if (/\bset in\s+[^.,;]+/i.test(updated)) {
+        updated = updated.replace(/\bset in\s+[^.,;]+/i, `set in ${newBg}`);
+      } else {
+        updated = `${updated.replace(/[.\s]+$/, '')}, background changed to ${newBg}`;
+      }
+      return updated;
+    }
+  }
+
+  // Upgrade lighting cleanly without wiping background/subject
+  if (/\b(?:golden[- ]hour|blue[- ]hour|neon|sunset|sunrise|candlelight|studio\s+lighting|dramatic\s+lighting|soft\s+daylight|moonlight|overcast)\b/i.test(lowInst)) {
+    const cleanInst = inst.replace(/^(?:use|add|switch\s+to|make\s+(?:the\s+)?lighting)\s+/i, '').replace(/[.!]+$/, '').trim();
+    if (/\b(?:natural|soft|dramatic|warm|cool|golden[- ]hour|blue[- ]hour|studio|balanced)\s+(?:[\w-]+\s+){0,3}lighting\b/i.test(updated)) {
+      updated = updated.replace(/\b(?:natural|soft|dramatic|warm|cool|golden[- ]hour|blue[- ]hour|studio|balanced)\s+(?:[\w-]+\s+){0,3}lighting\b/i, cleanInst);
+    } else {
+      updated = `${updated.replace(/[.\s]+$/, '')}, ${cleanInst}`;
+    }
+    return updated;
+  }
+
+  // Handle realism / cinematic / style nudges cleanly
+  if (/\bmore\s+realistic\b|\bphotorealistic\b/i.test(lowInst)) {
+    return `${updated.replace(/[.\s]+$/, '')}, enhanced photorealistic authenticity, natural skin and material textures, realistic optical depth of field, true-to-life shadows and highlights`;
+  }
+  if (/\bmore\s+cinematic\b|\bcinematic\b/i.test(lowInst) && lowInst.split(/\s+/).length <= 6) {
+    return `${updated.replace(/[.\s]+$/, '')}, dramatic cinematic film-still look, rich atmospheric depth, motivated rim lighting, subtle anamorphic bokeh, cohesive theatrical color grading`;
+  }
+
+  // General incremental refinement: append cleanly while preserving everything before
+  const cleanInst = inst.replace(/[.!]+$/, '').trim();
+  if (updated.toLowerCase().includes(cleanInst.toLowerCase())) return updated;
+  return `${updated.replace(/[.\s]+$/, '')}, ${cleanInst}`;
+}
+
+function classifyChatImageTurn(rawText, opts = {}) {
+  const txt = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!txt || txt.length < 2) return { kind: 'none', confidence: 0, prompt: '' };
+
+  const hasActiveDesign = Boolean(opts.hasActiveDesign);
+  const hasUploadedImage = Boolean(opts.hasUploadedImage);
+  const hasPreviousImage = Boolean(opts.hasPreviousImage);
+
+  // 1. Prompt-writing request ONLY ("give me only the image prompt", "write a Midjourney prompt")
+  if (/\b(?:image|photo|picture|portrait|video|art|poster|logo|thumbnail|midjourney|dall-?e|flux|stable\s+diffusion|ai|system|chatgpt|text)\s+prompts?\b|\bprompts?\s+(?:for|to|about)\b/i.test(txt)) {
+    return { kind: 'prompt_only', confidence: 0.96, prompt: '' };
+  }
+
+  // 2. Informational/explanation question -> normal chat
+  if (INFO_QUESTION_RE.test(txt) && !/\b(?:generate|draw|render|design)\b/i.test(txt.split(' ').slice(0, 3).join(' '))) {
+    return { kind: 'none', confidence: 0.95, prompt: '' };
+  }
+  if (/\b(?:how\s+(?:image|ai\s+image)\s+generation\s+works|what\s+is\s+(?:flux|stable\s+diffusion|midjourney|dall-?e|prompt\s+engineering)|explain\s+prompt\s+engineering|compare\s+.*\bmodels?\b)\b/i.test(txt)) {
+    return { kind: 'none', confidence: 0.96, prompt: '' };
+  }
+
+  // 3. Explicit "generate it" / "now generate" action for an active Image Prompt Card
+  if (hasActiveDesign && /^(?:please\s+)?(?:now\s+)?(?:generate|render|create|make|run|do)\s+(?:it|this|that|now|the\s+image|this\s+image|please|it\s+now)[.!?\s]*$/i.test(txt)) {
+    return { kind: 'generate_action', confidence: 0.96, prompt: '' };
+  }
+
+  // 4. Variations request ("generate another variation", "make another version")
+  if ((hasActiveDesign || hasPreviousImage) && /^(?:please\s+)?(?:generate|create|make|give\s+me|try)\s+(?:another|one\s+more|a\s+new|a\s+different)\s+(?:variation|version|take|option|render|image)\b/i.test(txt)) {
+    return { kind: 'variation_action', confidence: 0.94, prompt: txt };
+  }
+
+  // 5. Image uploaded or referencing an existing generated image with an edit instruction
+  if (EDIT_INTENT_RE.test(txt) && (hasUploadedImage || (hasPreviousImage && /\b(it|this\s+image|the\s+image|this\s+photo|the\s+photo|my\s+photo|previous|last\s+image)\b/i.test(txt)))) {
+    return { kind: 'edit', confidence: 0.92, prompt: txt };
+  }
+
+  // 6. Conversational refinement on an active Image Prompt Card
+  if (hasActiveDesign && /^(?:(?:please\s+)?(?:change|update|replace|swap|switch|make|use|add|remove|put|set|give|try|keep|same|darker|brighter|warmer|cooler|zoom|close[- ]?up|wide[- ]?shot|portrait|landscape|more|less|simplify|enhance|improve|you\s+decide)\b)/i.test(txt)) {
+    // Make sure user isn't starting a brand new unrelated topic like "make a python script"
+    if (!/\b(?:python|java|c\+\+|javascript|typescript|sql|html|css|code|program|function|email|letter|essay|table|formula)\b/i.test(txt)) {
+      return { kind: 'refine', confidence: 0.9, prompt: txt };
+    }
+  }
+
+  // 7. Vague image request ("create an image", "make a logo") -> needs short smart clarification
+  if (/^(?:please\s+|can\s+you\s+)?(?:generate|create|make|draw|design)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|logo|poster|illustration|artwork)[.!?\s]*$/i.test(txt)) {
+    return { kind: 'clarify', confidence: 0.9, prompt: txt };
+  }
+
+  // 8. Brand-new image design request (with subject/description)
+  const base = detectImageIntent(txt, { hasReferenceImage: hasUploadedImage || hasPreviousImage });
+  if (base.kind === 'edit') return { kind: 'edit', confidence: base.confidence, prompt: base.prompt };
+  if (base.kind === 'generate') return { kind: 'design', confidence: base.confidence, prompt: base.prompt };
+
+  return { kind: 'none', confidence: 0, prompt: '' };
+}
+
 module.exports = {
   STYLE_PRESETS,
   LIGHTING_OPTIONS,
@@ -600,10 +725,13 @@ module.exports = {
   COLOR_PALETTE_OPTIONS,
   CATEGORY_PROFILES,
   detectImageIntent,
+  classifyChatImageTurn,
   detectCategory,
   extractPreservedConstraints,
   buildStructuredPrompt,
+  mergePromptIncrementally,
   optimizePromptForProvider,
   buildLlmPromptDirectorInstruction,
+  buildLlmRefineInstruction,
   getPromptConfigCatalog,
 };

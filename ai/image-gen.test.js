@@ -318,6 +318,42 @@ async function runTests() {
     assert.strictEqual(getPromptConfigCatalog().modes.length, 6);
   });
 
+  t('15. Conversational chat image turn classification & incremental prompt refinement', async () => {
+    const { classifyChatImageTurn, mergePromptIncrementally } = require('./image-prompt-engine.js');
+    // Fresh turn classifications
+    assert.strictEqual(classifyChatImageTurn('Generate a cinematic portrait.').kind, 'design');
+    assert.strictEqual(classifyChatImageTurn('Create a professional college poster.').kind, 'design');
+    assert.strictEqual(classifyChatImageTurn('Design a modern company logo.').kind, 'design');
+    assert.strictEqual(classifyChatImageTurn('Create an anime character.').kind, 'design');
+    assert.strictEqual(classifyChatImageTurn('Make a couple mirror selfie.').kind, 'design');
+    assert.strictEqual(classifyChatImageTurn('Give me only the image prompt.').kind, 'prompt_only');
+    assert.strictEqual(classifyChatImageTurn('Explain how image generation works.').kind, 'none');
+    assert.strictEqual(classifyChatImageTurn('Create an image').kind, 'clarify');
+
+    // Active design follow-ups
+    assert.strictEqual(classifyChatImageTurn('Change the background to a natural park.', { hasActiveDesign: true }).kind, 'refine');
+    assert.strictEqual(classifyChatImageTurn('Make it more realistic.', { hasActiveDesign: true }).kind, 'refine');
+    assert.strictEqual(classifyChatImageTurn('Use golden-hour lighting.', { hasActiveDesign: true }).kind, 'refine');
+    assert.strictEqual(classifyChatImageTurn('Generate it.', { hasActiveDesign: true }).kind, 'generate_action');
+    assert.strictEqual(classifyChatImageTurn('Generate another variation.', { hasActiveDesign: true, hasPreviousImage: true }).kind, 'variation_action');
+
+    // Uploaded image edit
+    assert.strictEqual(classifyChatImageTurn('Change the background to snowy mountains.', { hasUploadedImage: true }).kind, 'edit');
+
+    // Incremental refinement preserves prior approved details
+    const step1 = 'Professional cinematic portrait of a woman in a dark wool coat, shot on 85mm lens, natural lighting';
+    const step2 = mergePromptIncrementally(step1, 'Change the background to a natural park.');
+    assert.ok(step2.includes('dark wool coat'), 'Must preserve clothing');
+    assert.ok(step2.includes('natural park'), 'Must apply new background');
+    const step3 = mergePromptIncrementally(step2, 'Use golden-hour lighting.');
+    assert.ok(step3.includes('dark wool coat'), 'Must preserve clothing after lighting update');
+    assert.ok(step3.includes('natural park'), 'Must preserve background after lighting update');
+    assert.ok(/golden-hour/i.test(step3), 'Must apply golden-hour lighting');
+    const step4 = mergePromptIncrementally(step3, 'Make it more realistic.');
+    assert.ok(step4.includes('natural park'), 'Must preserve background after realism update');
+    assert.ok(/photorealistic/i.test(step4), 'Must add realism details');
+  });
+
   let passed = 0;
   for (const tc of tests) {
     try {

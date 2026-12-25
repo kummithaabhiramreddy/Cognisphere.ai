@@ -663,15 +663,19 @@
 
 .cis-ws-img-stage {
   margin: auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
+  flex-shrink: 1;
 }
 
 .cis-ws-img-stage img {
   max-width: 100%;
-  max-height: calc(100dvh - 110px);
+  max-height: 100%;
   width: auto;
   height: auto;
   object-fit: contain;
@@ -679,6 +683,12 @@
   border: 1px solid #222222;
   display: block;
   transition: width 0.14s ease;
+}
+
+.cis-ws-img-stage.is-zoomed {
+  width: auto;
+  height: auto;
+  flex-shrink: 0;
 }
 
 .cis-ws-img-stage.is-zoomed img {
@@ -858,6 +868,55 @@
   color: #F5CECE;
 }
 
+.cis-ws-prompts-toggle {
+  border: 1px solid #2A2A2A;
+  border-radius: 10px;
+  background: #141414;
+  padding: 0;
+  overflow: hidden;
+}
+
+.cis-ws-prompts-toggle > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 9px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #C8C8C8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+
+.cis-ws-prompts-toggle > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cis-ws-prompts-toggle > summary::after {
+  content: '▾';
+  font-size: 11px;
+  color: #8A8A8A;
+  transition: transform 0.15s ease;
+}
+
+.cis-ws-prompts-toggle[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.cis-ws-prompts-toggle > summary:hover {
+  background: #1C1C1C;
+  color: #FFFFFF;
+}
+
+.cis-ws-prompts-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid #242424;
+}
+
 .cis-ws-detail-list {
   display: flex;
   flex-direction: column;
@@ -959,18 +1018,45 @@
   }
 
   .cis-ws-main {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(44vh, 1fr) auto;
-    overflow-y: auto;
-  }
-
-  .cis-ws-panel {
-    border-left: none;
-    border-top: 1px solid #242424;
-    overflow: visible;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex: 1 1 auto;
+    min-height: 0;
   }
 
   .cis-ws-canvas {
+    flex: 1 1 56%;
+    width: 100%;
+    min-height: 220px;
+    max-height: 60dvh;
     padding: 12px;
+    overflow: auto;
+    box-sizing: border-box;
+  }
+
+  .cis-ws-panel {
+    flex: 0 0 auto;
+    max-height: 44dvh;
+    border-left: none;
+    border-top: 1px solid #242424;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    box-sizing: border-box;
+  }
+
+  .cis-ws-img-stage:not(.is-zoomed) {
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .cis-ws-img-stage:not(.is-zoomed) img {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
   }
 }

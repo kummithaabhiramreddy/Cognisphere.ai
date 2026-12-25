@@ -23,10 +23,15 @@
 const promptEngine = require('./image-prompt-engine.js');
 const {
   STYLE_PRESETS,
+  CATEGORY_PROFILES,
   detectImageIntent,
+  classifyChatImageTurn,
+  detectCategory,
   buildStructuredPrompt,
+  mergePromptIncrementally,
   optimizePromptForProvider,
   buildLlmPromptDirectorInstruction,
+  buildLlmRefineInstruction,
   getPromptConfigCatalog,
 } = promptEngine;
 
@@ -177,7 +182,7 @@ async function enhancePromptWithFreeLlm(rawPrompt, opts = {}) {
   }
   try {
     const chatMod = require('./chat.js');
-    if (!chatMod || !chatMod.router || typeof chatMod.router.execute !== 'function') {
+    if (!chatMod || !chatMod.router || typeof chatMod.router.routeChat !== 'function') {
       return { ...deterministic, enhancedBy: 'prompt_director_local' };
     }
     const sysInst = buildLlmPromptDirectorInstruction({
@@ -198,15 +203,15 @@ async function enhancePromptWithFreeLlm(rawPrompt, opts = {}) {
       : `User image idea: ${deterministic.original}`;
 
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5500);
+    const timer = setTimeout(() => ctrl.abort(), 9500);
     try {
-      const res = await chatMod.router.execute({
+      const res = await chatMod.router.routeChat({
+        requestId: `img_enh_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
         system: sysInst,
         messages: [{ role: 'user', content: userMsg }],
         attachments: [],
         signal: ctrl.signal,
-        timeoutMs: 5200,
-        stream: false,
+        preferredOrder: typeof chatMod.order === 'function' ? chatMod.order(userMsg) : undefined,
       });
       clearTimeout(timer);
       const aiText = res && res.ok && res.text
@@ -225,6 +230,74 @@ async function enhancePromptWithFreeLlm(rawPrompt, opts = {}) {
     }
   } catch { /* fall back gracefully to local category-specific prompt director */ }
   return { ...deterministic, enhancedBy: 'prompt_director_local' };
+}
+
+async function refinePromptWithFreeLlm(opts = {}) {
+  const original = String(opts.originalPrompt || opts.currentPrompt || '').trim();
+  const current = String(opts.currentPrompt || original).trim();
+  const instruction = String(opts.instruction || '').trim();
+  const style = STYLE_PRESETS[opts.style] ? opts.style : 'auto';
+  const category = detectCategory(`${original} ${current}`, style);
+  const fallbackMerged = mergePromptIncrementally(current, instruction, {
+    style,
+    editMode: Boolean(opts.editMode),
+  });
+
+  if (opts.useAiDirector !== false && instruction) {
+    try {
+      const chatMod = require('./chat.js');
+      if (chatMod && chatMod.router && typeof chatMod.router.routeChat === 'function') {
+        const sysInst = buildLlmRefineInstruction({
+          category,
+          style,
+          editMode: Boolean(opts.editMode),
+        });
+        const userMsg = [
+          `Original user concept: ${original}`,
+          `Current approved prompt: ${current}`,
+          `New refinement instruction: ${instruction}`,
+        ].join('\n');
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 9500);
+        try {
+          const res = await chatMod.router.routeChat({
+            requestId: `img_ref_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+            system: sysInst,
+            messages: [{ role: 'user', content: userMsg }],
+            attachments: [],
+            signal: ctrl.signal,
+            preferredOrder: typeof chatMod.order === 'function' ? chatMod.order(userMsg) : undefined,
+          });
+          clearTimeout(timer);
+          const aiText = res && res.ok && res.text
+            ? String(res.text).replace(/^["'`]+|["'`]+$/g, '').replace(/\s+/g, ' ').trim()
+            : '';
+          if (aiText && aiText.length >= 16 && checkImagePromptSafety(aiText).safe) {
+            return {
+              original,
+              enhanced: aiText,
+              category,
+              categoryLabel: (CATEGORY_PROFILES[category] || CATEGORY_PROFILES.photorealistic).label,
+              style,
+              enhancedBy: `free_llm:${res.provider || 'router'}`,
+              providerUsed: res.provider || null,
+            };
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } catch { /* fall back gracefully to incremental merge */ }
+  }
+
+  return {
+    original,
+    enhanced: fallbackMerged,
+    category,
+    categoryLabel: (CATEGORY_PROFILES[category] || CATEGORY_PROFILES.photorealistic).label,
+    style,
+    enhancedBy: 'prompt_director_local',
+  };
 }
 
 function classifyEditOperation(instruction = '') {
@@ -254,19 +327,20 @@ function classifyEditOperation(instruction = '') {
    RATE LIMITER (IN-MEMORY SLIDING WINDOW PER IP)
    ========================================================================== */
 const ipBuckets = new Map();
-function checkRateLimit(req, limit = 16, windowMs = 600000) {
+function checkRateLimit(req, limit = 16, windowMs = 600000, bucketName = 'gen') {
   const ip = String(
     (req.headers && (req.headers['x-forwarded-for'] || req.headers['x-real-ip'])) ||
     (req.socket && req.socket.remoteAddress) ||
     'local'
   ).split(',')[0].trim();
+  const key = `${bucketName}:${ip}`;
   const now = Date.now();
-  const list = (ipBuckets.get(ip) || []).filter((ts) => now - ts < windowMs);
+  const list = (ipBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
   if (list.length >= limit) {
     return { allowed: false, retryAfterSec: Math.ceil((windowMs - (now - list[0])) / 1000) };
   }
   list.push(now);
-  ipBuckets.set(ip, list);
+  ipBuckets.set(key, list);
   return { allowed: true, retryAfterSec: 0 };
 }
 
@@ -1087,17 +1161,28 @@ async function handler(req, res) {
     return res.status(405).json({ ok: false, error: 'Method not allowed' });
   }
 
-  const rl = checkRateLimit(req);
-  if (!rl.allowed) {
-    return res.status(429).json({
-      ok: false,
-      code: 'rate_limited',
-      error: `Too many image requests. Please wait ${rl.retryAfterSec}s before trying again.`,
-    });
-  }
-
   const body = req.body || {};
   const action = String(body.action || 'generate').toLowerCase();
+
+  if (action === 'enhance' || action === 'refine') {
+    const rlPrompt = checkRateLimit(req, 60, 600000, 'prompt');
+    if (!rlPrompt.allowed) {
+      return res.status(429).json({
+        ok: false,
+        code: 'rate_limited',
+        error: `Too many prompt requests. Please wait ${rlPrompt.retryAfterSec}s before trying again.`,
+      });
+    }
+  } else if (action !== 'poll' && action !== 'cancel') {
+    const rl = checkRateLimit(req, 16, 600000, 'gen');
+    if (!rl.allowed) {
+      return res.status(429).json({
+        ok: false,
+        code: 'rate_limited',
+        error: `Too many image requests. Please wait ${rl.retryAfterSec}s before trying again.`,
+      });
+    }
+  }
 
   if (action === 'enhance') {
     const safety = checkImagePromptSafety(body.prompt);
@@ -1117,6 +1202,23 @@ async function handler(req, res) {
       useAiDirector: body.useAiDirector !== false,
     });
     return res.status(200).json({ ok: true, ...enhanced });
+  }
+
+  if (action === 'refine') {
+    const basePrompt = String(body.currentPrompt || body.originalPrompt || '').trim();
+    const safety = checkImagePromptSafety(basePrompt || body.instruction);
+    if (!safety.safe) {
+      return res.status(400).json({ ok: false, error: safety.reason });
+    }
+    const refined = await refinePromptWithFreeLlm({
+      originalPrompt: body.originalPrompt || basePrompt,
+      currentPrompt: basePrompt,
+      instruction: body.instruction,
+      style: body.style,
+      editMode: Boolean(body.editMode),
+      useAiDirector: body.useAiDirector !== false,
+    });
+    return res.status(200).json({ ok: true, ...refined });
   }
 
   if (action === 'poll') {
@@ -1150,7 +1252,9 @@ module.exports = handler;
 module.exports.createImageEngine = createImageEngine;
 module.exports.enhancePrompt = enhancePrompt;
 module.exports.enhancePromptWithFreeLlm = enhancePromptWithFreeLlm;
+module.exports.refinePromptWithFreeLlm = refinePromptWithFreeLlm;
 module.exports.detectImageIntent = detectImageIntent;
+module.exports.classifyChatImageTurn = classifyChatImageTurn;
 module.exports.checkImagePromptSafety = checkImagePromptSafety;
 module.exports.classifyEditOperation = classifyEditOperation;
 module.exports.optimizePromptForProvider = optimizePromptForProvider;

@@ -534,7 +534,7 @@
       if (fromNative && !/^cognisphere/i.test(fromNative) && !/portfolio/i.test(fromNative)) {
         nextTitle = fromNative;
       } else if (chatBody) {
-        const firstUser = chatBody.querySelector('.cogni-msg.user .cogni-msg-bubble');
+        const firstUser = chatBody.querySelector('.cogni-msg.user .cogni-msg-bubble, .cid-user-bubble');
         const txt = (firstUser && (firstUser.innerText || firstUser.textContent) || '').replace(/\s+/g, ' ').trim();
         if (txt) nextTitle = txt.length > 54 ? txt.slice(0, 52).trim() + '…' : txt;
       }

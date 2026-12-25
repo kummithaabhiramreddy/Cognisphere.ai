@@ -731,8 +731,8 @@
       el.addEventListener('change', () => saveStudioState());
     });
 
-    // Fullscreen workspace topbar (strict 25% steps: 25% min, 100% max — never 300%)
-    const ZOOM_STEPS = [0.25, 0.5, 0.75, 1];
+    // Fullscreen workspace topbar (strict 25% steps: 25% min, 200% max)
+    const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
     const getCurrentScale = () => {
       if (!ws.fitMode) return ws.zoom;
       const imgEl = document.getElementById('cisWsMainImg');
@@ -871,6 +871,7 @@
     ws.fitMode = true;
     ws.editPreviewUrl = '';
     ws.editMeta = null;
+    ws.editDraft = '';
     ws.comparePct = 50;
     ws.variationItems = [];
     ws.statusMsg = '';
@@ -878,6 +879,10 @@
     ws.retryDownload = false;
     document.getElementById('cisWsOverlay').classList.add('open');
     renderWorkspace();
+    const cv = document.getElementById('cisWsCanvas');
+    const pn = document.getElementById('cisWsPanel');
+    if (cv) { cv.scrollTop = 0; cv.scrollLeft = 0; }
+    if (pn) pn.scrollTop = 0;
     saveStudioState();
   }
 
@@ -949,14 +954,14 @@
         btn.textContent = `Fit (${pct}%)`;
         btn.title = 'Click for 100% actual size';
         if (outBtn) outBtn.disabled = pct <= 25;
-        if (inBtn) inBtn.disabled = pct >= 100;
+        if (inBtn) inBtn.disabled = pct >= 200;
       } else {
         const pct = Math.round(ws.zoom * 100);
         ws.zoomPct = pct;
         btn.textContent = `${pct}%`;
         btn.title = 'Click to fit image to screen';
         if (outBtn) outBtn.disabled = ws.zoom <= 0.25;
-        if (inBtn) inBtn.disabled = ws.zoom >= 1;
+        if (inBtn) inBtn.disabled = ws.zoom >= 2;
       }
     };
 
@@ -1045,17 +1050,21 @@
           <button type="button" class="cis-btn" id="cisWsShareBtn">Share Image</button>
         </div>
 
-        <div class="cis-field">
-          <span class="cis-label">Original Prompt</span>
-          <div class="cis-prompt-box">${esc(item.prompt || '—')}</div>
-        </div>
-
-        ${item.enhancedPrompt && item.enhancedPrompt !== item.prompt ? `
-          <div class="cis-field">
-            <span class="cis-label">Enhanced Prompt</span>
-            <div class="cis-prompt-box">${esc(item.enhancedPrompt)}</div>
+        <details class="cis-ws-prompts-toggle">
+          <summary>View Prompts</summary>
+          <div class="cis-ws-prompts-inner">
+            <div class="cis-field">
+              <span class="cis-label">Original Prompt</span>
+              <div class="cis-prompt-box">${esc(item.originalPrompt || item.prompt || '—')}</div>
+            </div>
+            ${item.enhancedPrompt && item.enhancedPrompt !== (item.originalPrompt || item.prompt) ? `
+              <div class="cis-field">
+                <span class="cis-label">Enhanced Prompt</span>
+                <div class="cis-prompt-box">${esc(item.enhancedPrompt)}</div>
+              </div>
+            ` : ''}
           </div>
-        ` : ''}
+        </details>
 
         <div class="cis-ws-detail-list">
           <div class="cis-ws-kv"><span>Dimensions</span><span>${item.width && item.height ? `${item.width} × ${item.height} px` : 'Checking...'}</span></div>
@@ -1091,7 +1100,7 @@
         </div>
         <div class="cis-field">
           <label class="cis-label" for="cisWsEditInput">Edit Instruction</label>
-          <textarea id="cisWsEditInput" class="cis-textarea" placeholder="Describe the change (e.g. Change the background to a starry aurora sky)"></textarea>
+          <textarea id="cisWsEditInput" class="cis-textarea" placeholder="Describe the change (e.g. Change the background to a starry aurora sky)">${esc(ws.editDraft || '')}</textarea>
         </div>
         <div class="cis-quick-chips">
           ${quickPresets.map((p) => `<button type="button" class="cis-chip" data-edit-chip="${esc(p)}">${esc(p.split(' ').slice(0, 3).join(' '))}</button>`).join('')}
@@ -1129,9 +1138,14 @@
     panel.querySelectorAll('[data-ws-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         ws.tab = btn.getAttribute('data-ws-tab');
+        ws.fitMode = true;
+        ws.zoom = 1;
         ws.statusMsg = '';
         ws.statusError = false;
         renderWorkspace();
+        const cv = document.getElementById('cisWsCanvas');
+        if (cv) { cv.scrollTop = 0; cv.scrollLeft = 0; }
+        panel.scrollTop = 0;
         saveStudioState();
       });
     });
@@ -1147,10 +1161,16 @@
 
     panel.querySelectorAll('[data-edit-chip]').forEach((chip) => {
       chip.addEventListener('click', () => {
+        const val = chip.getAttribute('data-edit-chip') || '';
+        ws.editDraft = val;
         const inp = panel.querySelector('#cisWsEditInput');
-        if (inp) { inp.value = chip.getAttribute('data-edit-chip'); inp.focus(); }
+        if (inp) { inp.value = val; inp.focus(); }
       });
     });
+    const editInpEl = panel.querySelector('#cisWsEditInput');
+    if (editInpEl) {
+      editInpEl.addEventListener('input', () => { ws.editDraft = editInpEl.value; });
+    }
     panel.querySelector('#cisWsRunEditBtn')?.addEventListener('click', () => runWsEdit(item));
     panel.querySelector('#cisWsSaveEditBtn')?.addEventListener('click', saveEditedImage);
     panel.querySelector('#cisWsDlEditBtn')?.addEventListener('click', () => {
@@ -1299,14 +1319,15 @@
 
   async function runWsEdit(item) {
     const inp = document.getElementById('cisWsEditInput');
-    const instr = (inp && inp.value || '').trim();
+    const instr = ((inp && inp.value) || ws.editDraft || '').trim();
     if (!instr) {
       ws.statusMsg = 'Enter an editing instruction first.';
       ws.statusError = true;
       renderWorkspacePanel();
       return;
     }
-    if (!item.url.startsWith('data:image/')) {
+    ws.editDraft = instr;
+    if (!item || !item.url || !item.url.startsWith('data:image/')) {
       ws.statusMsg = 'This external URL cannot be sent directly as an img2img reference. Regenerate or upload a local image first.';
       ws.statusError = true;
       renderWorkspacePanel();
@@ -1317,8 +1338,31 @@
     ws.statusError = false;
     renderWorkspacePanel();
 
+    // Internally refine prompt so the edit preserves unchanged details cleanly
+    let finalEditPrompt = `${item.enhancedPrompt || item.prompt || ''}. ${instr}`.trim();
+    try {
+      const refRes = await fetch('/api/image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'refine',
+          originalPrompt: item.originalPrompt || item.prompt || instr,
+          currentPrompt: item.enhancedPrompt || item.prompt || instr,
+          instruction: instr,
+          style: item.style || 'auto',
+          editMode: true,
+          useAiDirector: true,
+        }),
+      });
+      const refData = await refRes.json().catch(() => null);
+      if (refData && refData.ok && refData.enhanced) {
+        finalEditPrompt = refData.enhanced;
+      }
+    } catch { /* fall back gracefully to direct edit prompt */ }
+
     const out = await requestFreeGeneration({
-      prompt: `${item.prompt}. ${instr}`,
+      prompt: finalEditPrompt,
+      originalPrompt: instr,
       editInstruction: instr,
       sourceImage: item.url,
       style: item.style || 'auto',
@@ -1335,8 +1379,11 @@
       return;
     }
     const edited = out.items[0];
-    edited.prompt = `${item.prompt} — Edit: ${instr}`;
+    edited.prompt = `${item.originalPrompt || item.prompt || 'Image'} — Edit: ${instr}`;
+    edited.originalPrompt = edited.prompt;
+    edited.enhancedPrompt = finalEditPrompt;
     edited.parentImageId = item.id;
+    edited.createdAt = Date.now();
     ws.editPreviewUrl = edited.url;
     ws.editMeta = edited;
     ws.comparePct = 50;
@@ -1804,7 +1851,23 @@
     saveStudioState({ open: false, wsOpen: false, wsImageId: '' });
   }
 
-  window.CogniImageStudio = { open, close, generate: runGenerate };
+  window.CogniImageStudio = {
+    open,
+    close,
+    generate: runGenerate,
+    openWorkspace: (list, idx = 0, tab = 'details') => {
+      ensureStudioDom();
+      const arr = Array.isArray(list) ? list : [list];
+      openWorkspace(arr, idx, tab);
+    },
+    saveGeneratedItems: async (items) => {
+      if (Array.isArray(items) && items.length) {
+        await persistNewItems(items);
+      }
+    },
+    getSavedItems: () => dbGetAll(),
+    getLastGenerated: () => lastGeneratedContext,
+  };
 
   function wireEntryButtons() {
     const railBtn = document.getElementById('csImgGenRailBtn');
@@ -1842,6 +1905,8 @@
 
     const tryIntercept = (e, inputEl) => {
       if (!inputEl) return false;
+      // Let Chat-Based Image Design handle natural-language image requests directly inside the chat box
+      if (window.CogniChatImageDesign && window.CogniChatImageDesign.enabled) return false;
       const val = (inputEl.value || '').trim();
       if (!val || INFO_Q_RE.test(val) || TEXT_PROMPT_ASK_RE.test(val)) return false;
       if (IMG_EDIT_RE.test(val) && lastGeneratedContext && lastGeneratedContext.url && lastGeneratedContext.url.startsWith('data:image/')) {
