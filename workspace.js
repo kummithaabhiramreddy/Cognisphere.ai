@@ -3522,6 +3522,12 @@
       delete bubble.dataset.docKind;
       bubble.querySelector(':scope > .cs-doc-toolbar')?.remove();
 
+      // Keep Writing Cards always expanded inline (never collapsed); header Expand opens fullscreen view
+      bubble.querySelectorAll('.cs-writing-card .cogni-copy-card.is-collapsible').forEach((cc) => {
+        cc.classList.remove('is-collapsible');
+        cc.classList.add('is-expanded');
+      });
+
       // Already partitioned into independent top-level stream layout — keep intact
       if (bubble.querySelector('.cs-wce-stream-layout')) {
         msg.classList.add('has-writing-card', 'has-wce-stream');

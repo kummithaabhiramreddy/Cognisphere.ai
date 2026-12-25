@@ -4011,7 +4011,7 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
   padding: 0;
   margin: 4px 0 0;
   color: var(--writing-primary-text);
-  overflow: visible;
+  overflow: clip;
   box-shadow: none;
   line-height: 1.72;
   position: relative;
@@ -4030,8 +4030,8 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
   padding: 14px 16px 10px 24px;
   background: var(--writing-card-bg);
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 17px 17px 0 0;
-  box-shadow: 0 -8px 0 #000000;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .cs-writing-card > .cs-writing-card-body {
@@ -4152,6 +4152,26 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
   color: #F5F5F5 !important;
   font-size: 14.8px !important;
   line-height: 1.72 !important;
+  max-height: none !important;
+  height: auto !important;
+  overflow: visible !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+/* Writing Card content is always fully expanded inline — hide inner collapse toggles, keep header Expand icon */
+.cs-writing-card .cogni-copy-expand-btn {
+  display: none !important;
+}
+
+.cs-writing-card .cogni-copy-card.is-collapsible .cogni-copy-card-body,
+.cs-writing-card .cogni-copy-card.is-collapsible .cogni-code-body-wrap,
+.cs-writing-card-body .cogni-copy-card-body {
+  max-height: none !important;
+  height: auto !important;
+  overflow: visible !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
 }
 
 .cs-writing-card-body h1,
@@ -4882,7 +4902,7 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card .cogni-bot-actions-bar {
   .cs-writing-card > .cs-doc-toolbar {
     margin: 0;
     padding: 12px 12px 8px 16px;
-    border-radius: 15px 15px 0 0;
+    border-radius: 0;
   }
 
   .cs-writing-card > .cs-writing-card-body {
