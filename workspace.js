@@ -3057,13 +3057,17 @@
     const totalChars = fullText.length;
     if (!totalChars) return null;
 
+    // Count real content words (strip trailing sources/follow-ups so metadata never inflates length)
     let codeChars = 0;
-    clone.querySelectorAll('pre, .cogni-code-card, .cogni-copy-card, table, .cogni-table-card, .cogni-research-card, .katex-display, mjx-container, .cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"]').forEach((node) => {
-      codeChars += ((node.innerText || node.textContent || '').length);
+    clone.querySelectorAll('.cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"]').forEach((node) => {
       node.remove();
+    });
+    clone.querySelectorAll('pre, .cogni-code-card, .cogni-copy-card').forEach((node) => {
+      codeChars += ((node.innerText || node.textContent || '').length);
     });
     const proseText = (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
     const words = proseText ? proseText.split(/\s+/).filter(Boolean).length : 0;
+    const hasRichStructure = Boolean(bodyEl.querySelector('table, .cogni-table-card, pre, .cogni-code-card, .katex-display, mjx-container'));
 
     let headings = bodyEl.querySelectorAll('h1, h2, h3, h4').length;
     if (headings < 2) {
@@ -3096,8 +3100,46 @@
       headings,
       listItems: Math.max(listItems, numberedSteps),
       paragraphs,
-      codeRatio
+      codeRatio,
+      hasRichStructure
     };
+  }
+
+  function isStandaloneWritingArtifactPrompt(userText, bodyEl) {
+    if (bodyEl && bodyEl.querySelector('.cogni-copy-card.is-prompt, [data-copy-type="prompt"]')) {
+      return true;
+    }
+    const q = String(userText || '').trim();
+    if (!q) return false;
+
+    // Exclude questions asking to explain/teach/define/compare/code (even if they mention "prompt", "email", or "write")
+    if (/\b(?:write|create|generate|give|make)\s+(?:a\s+|an\s+|me\s+)?(?:c|c\+\+|java|python|js|javascript|ts|typescript|html|css|sql|bash|go|rust|code|program|script\s+(?:in|for\s+node|for\s+python)|function|algorithm|query|regex)\b/i.test(q)) {
+      if (!/\bprompt\b/i.test(q)) return false;
+    }
+    if (/^\s*(?:what\s+is|what\s+are|how\s+does|how\s+do|why\s+does|why\s+is|explain|define|describe|compare|difference\s+between|tell\s+me\s+about)\b/i.test(q) && !/\b(?:prompt|e-?mail|letter|draft|rewrite|compose)\b/i.test(q)) {
+      return false;
+    }
+    if (/^\s*(?:what\s+is|what\s+are|how\s+does|how\s+do|explain|define)\s+(?:an?\s+|the\s+)?(?:e-?mail|prompt|letter|essay|article|blog|resume|cover\s+letter)\b/i.test(q)) {
+      return false;
+    }
+
+    // Explicit AI-generated prompt requests (image prompt, video prompt, Midjourney prompt, system prompt, etc.)
+    if (/\b(?:prompt|prompts)\b/i.test(q) && /\b(?:write|create|generate|give|make|craft|build|design|enhance|improve|rewrite|draft|need|for\s+me|ai\s+prompt|image\s+prompt|video\s+prompt|photo\s+prompt|midjourney|chatgpt\s+prompt|system\s+prompt|detailed\s+prompt)\b/i.test(q)) {
+      return true;
+    }
+
+    // Explicit email, letter, application, draft, message, speech, rewrite/polish & standalone written documents
+    if (/\b(?:e-?mail|cover\s+letter|application\s+letter|leave\s+letter|resignation\s+letter|formal\s+letter|informal\s+letter|thank[\s-]you\s+note|invitation\s+letter|offer\s+letter|reference\s+letter|apology\s+letter)\b/i.test(q)) {
+      return true;
+    }
+    if (/\b(?:draft|compose|rewrite|rephrase|proofread|polish)\b/i.test(q)) {
+      return true;
+    }
+    if (/\b(?:write|generate|create)\s+(?:(?:me|us)\s+)?(?:(?:a|an|the|my|this)\s+)?(?:(?:short|long|formal|informal|professional|polite|friendly|detailed|brief|quick|simple|creative|persuasive|concise|compelling|sample|cold|follow-?up|sick\s+leave|leave|resignation|apology|welcome|thank[\s-]you)\s+){0,2}(?:e-?mail|mail|letter|application|message|reply|note|notice|invitation|speech|essay|article|blog(?:\s+post)?|story|poem|caption|tweet|post|linkedin\s+post|bio|proposal|resume|cv|memo|press\s+release|apology|announcement|script|paragraph|draft)\b/i.test(q)) {
+      return true;
+    }
+
+    return false;
   }
 
   function shouldUseWritingCard(userText, bodyEl) {
@@ -3105,12 +3147,14 @@
     if (!s) return false;
     if (/verification status:\s*live verification/i.test(s.proseText)) return false;
 
-    // Show Writing Card ONLY when pure plain-text prose exceeds 500 words.
-    // All code blocks, tables, sources, follow-ups & other non-prose stay OUTSIDE the card on plain #000000.
-    return s.words > 500;
+    // #303030 Writing Card appears ONLY for AI-generated prompts, emails, letters, drafts & standalone written artifacts.
+    // All explanations, tutorials, comparisons, tables, formulas, Q&A stay flat on plain #000000.
+    return isStandaloneWritingArtifactPrompt(userText, bodyEl);
   }
 
-  const NON_PLAIN_SELECTOR = 'pre, .cogni-code-card, .cogni-copy-card, table, .cogni-table-card, .cogni-research-card, .katex-display, mjx-container, .cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"]';
+  // Strictly detach ONLY metadata (sources, citations, follow-ups, research audits) outside the Writing Card.
+  // Content (headings, paragraphs, lists, tables, math & syntax-highlighted code) stays seamlessly inside!
+  const NON_PLAIN_SELECTOR = '.cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"]';
 
   function ensureDetachedMetaContainer(card) {
     let detached = card.nextElementSibling;
@@ -3194,7 +3238,17 @@
     return clone.innerHTML;
   }
 
-  function buildWritingToolbarInnerHtml(label) {
+  function buildWritingToolbarInnerHtml(label, opts) {
+    const isContinuation = Boolean(opts && opts.continuation);
+    if (isContinuation) {
+      return `
+        <div class="cs-doc-tools cs-doc-tools-corner">
+          <button type="button" class="cs-doc-icon-btn" data-doc-act="copy" title="Copy section" aria-label="Copy section">
+            ${WRITING_COPY_SVG}
+          </button>
+        </div>
+      `;
+    }
     return `
       <span class="cs-doc-type">${WRITING_PENCIL_SVG}<span>${escapeHtml(label)}</span></span>
       <div class="cs-doc-tools">
@@ -3254,11 +3308,58 @@
     document.body.appendChild(bd);
   }
 
+  function detachTrailingMetaFromNode(bodyEl, anchorNode) {
+    if (!bodyEl || !anchorNode || !anchorNode.parentNode) return;
+
+    const nonPlainNodes = [];
+    Array.from(bodyEl.querySelectorAll(NON_PLAIN_SELECTOR)).forEach((el) => {
+      if (!bodyEl.contains(el)) return;
+      let p = el.parentElement;
+      while (p && p !== bodyEl) {
+        if (p.matches && p.matches(NON_PLAIN_SELECTOR)) return;
+        p = p.parentElement;
+      }
+      nonPlainNodes.push(el);
+    });
+
+    const kids = Array.from(bodyEl.children);
+    let splitIdx = -1;
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (isMetaHeadingNode(el) && i >= Math.max(1, Math.floor(kids.length * 0.35))) {
+        splitIdx = i;
+        break;
+      }
+    }
+
+    if (!nonPlainNodes.length && splitIdx === -1) return;
+
+    const detached = ensureDetachedMetaContainer(anchorNode);
+    nonPlainNodes.forEach((node) => {
+      if (node && node.parentNode && bodyEl.contains(node)) {
+        detached.appendChild(node);
+      }
+    });
+    if (splitIdx !== -1) {
+      for (let k = splitIdx; k < kids.length; k++) {
+        if (kids[k] && bodyEl.contains(kids[k])) {
+          detached.appendChild(kids[k]);
+        }
+      }
+    }
+  }
+
   function wrapBodyInWritingCard(msg, bubble, bodyEl) {
     // Clean any legacy bubble-level card wrapper so sources/follow-ups/footer stay strictly outside
     bubble.classList.remove('cs-doc-card');
     delete bubble.dataset.docKind;
     bubble.querySelector(':scope > .cs-doc-toolbar')?.remove();
+
+    const existingStream = bubble.querySelector('.cs-wce-stream-layout');
+    if (existingStream) {
+      msg.classList.add('has-writing-card', 'has-wce-stream');
+      return existingStream;
+    }
 
     let card = bodyEl.closest('.cs-writing-card');
     if (card && bubble.contains(card)) {
@@ -3267,40 +3368,144 @@
       return card;
     }
 
-    card = document.createElement('div');
-    card.className = 'cs-writing-card';
-    card.dataset.csWritingCard = '1';
+    // 1. Detach trailing sources/citations/follow-ups OUTSIDE before partitioning blocks
+    const anchor = document.createComment('cs-wce-anchor');
+    bodyEl.parentNode.insertBefore(anchor, bodyEl);
+    detachTrailingMetaFromNode(bodyEl, bodyEl);
 
-    const tb = document.createElement('div');
-    tb.className = 'cs-doc-toolbar';
-    tb.innerHTML = buildWritingToolbarInnerHtml('Writing');
+    // 2. Mount typed independent blocks (heading/text/list/quote/code/output/math/table/diagram/chart/image)
+    const engine = window.CogniWritingCardEngine;
+    let blocks = [];
+    if (engine && typeof engine.mountIndependentBlocks === 'function') {
+      blocks = engine.mountIndependentBlocks(bodyEl);
+    }
 
-    const inner = document.createElement('div');
-    inner.className = 'cs-writing-card-body';
+    const hasStandalone = Boolean(
+      engine &&
+      typeof engine.isStandaloneCardType === 'function' &&
+      blocks.some((blk) => engine.isStandaloneCardType(blk.dataset?.blockType))
+    );
 
-    bodyEl.parentNode.insertBefore(card, bodyEl);
-    inner.appendChild(bodyEl);
-    card.appendChild(tb);
-    card.appendChild(inner);
+    // 3A. Prose-only response -> single clean #303030 Writing Card
+    if (!hasStandalone || !engine || typeof engine.partitionStreamRuns !== 'function') {
+      card = document.createElement('div');
+      card.className = 'cs-writing-card';
+      card.dataset.csWritingCard = '1';
 
-    msg.classList.add('has-writing-card');
-    detachTrailingMetaFromWritingBody(bodyEl, card);
-    return card;
+      const tb = document.createElement('div');
+      tb.className = 'cs-doc-toolbar';
+      tb.innerHTML = buildWritingToolbarInnerHtml('Writing');
+
+      const inner = document.createElement('div');
+      inner.className = 'cs-writing-card-body';
+
+      anchor.parentNode.insertBefore(card, anchor);
+      anchor.remove();
+      inner.appendChild(bodyEl);
+      card.appendChild(tb);
+      card.appendChild(inner);
+
+      msg.classList.add('has-writing-card');
+      msg.classList.remove('has-wce-stream');
+      return card;
+    }
+
+    // 3B. Mixed response -> top-level transparent stream directly on #000000:
+    //     - Consecutive raw prose runs -> clean #303030 Writing Card(s)
+    //     - Standalone rich cards (code, output, math, table, diagram, chart, image) -> directly on #000000
+    const stream = document.createElement('div');
+    stream.className = 'cs-wce-stream-layout';
+    stream.dataset.csWceStream = '1';
+
+    const LARGE_PROSE_WORDS = 120;
+    const runs = engine.partitionStreamRuns(blocks);
+    let proseCardCount = 0;
+
+    runs.forEach((run) => {
+      if (run.kind === 'standalone') {
+        stream.appendChild(run.block);
+      } else if (run.kind === 'label') {
+        const hasText = run.blocks.some((b) => String(b.textContent || '').replace(/\u00a0/g, ' ').trim().length > 0);
+        if (!hasText) return;
+        const lblWrap = document.createElement('div');
+        lblWrap.className = 'cs-wce-section-label';
+        run.blocks.forEach((b) => lblWrap.appendChild(b));
+        stream.appendChild(lblWrap);
+      } else {
+        const joinedText = run.blocks
+          .map((b) => String(b.textContent || '').replace(/\u00a0/g, ' ').trim())
+          .filter(Boolean)
+          .join(' ');
+        const hasMedia = run.blocks.some((b) =>
+          Boolean(b.querySelector && b.querySelector('img, svg, canvas, table, .katex, .katex-display, iframe, video, audio'))
+        );
+        if (!joinedText && !hasMedia) return;
+
+        const runWords = joinedText ? joinedText.split(/\s+/).filter(Boolean).length : 0;
+
+        // Only LARGE prose sections get a #303030 Writing Card; short prose stays flat on plain #000000
+        if (runWords < LARGE_PROSE_WORDS) {
+          const plainWrap = document.createElement('div');
+          plainWrap.className = 'cs-wce-plain-section cs-wce-blocks-root';
+          run.blocks.forEach((b) => plainWrap.appendChild(b));
+          stream.appendChild(plainWrap);
+          return;
+        }
+
+        const isFirst = proseCardCount === 0;
+        proseCardCount += 1;
+
+        const segCard = document.createElement('div');
+        segCard.className = isFirst ? 'cs-writing-card' : 'cs-writing-card is-continuation';
+        segCard.dataset.csWritingCard = '1';
+
+        const tb = document.createElement('div');
+        tb.className = isFirst ? 'cs-doc-toolbar' : 'cs-doc-toolbar is-continuation';
+        tb.innerHTML = buildWritingToolbarInnerHtml('Writing', { continuation: !isFirst });
+
+        const inner = document.createElement('div');
+        inner.className = 'cs-writing-card-body cs-wce-blocks-root';
+        run.blocks.forEach((b) => inner.appendChild(b));
+
+        segCard.appendChild(tb);
+        segCard.appendChild(inner);
+        stream.appendChild(segCard);
+      }
+    });
+
+    anchor.parentNode.insertBefore(stream, anchor);
+    anchor.remove();
+    bodyEl.remove();
+
+    msg.classList.add('has-writing-card', 'has-wce-stream');
+    return stream;
   }
 
   function unwrapWritingCard(msg, bubble) {
     bubble.classList.remove('cs-doc-card');
     delete bubble.dataset.docKind;
     bubble.querySelector(':scope > .cs-doc-toolbar')?.remove();
+
+    bubble.querySelectorAll('.cs-wce-stream-layout').forEach((stream) => {
+      const restored = document.createElement('div');
+      restored.className = 'cogni-main-body-copy';
+      const blocks = Array.from(stream.querySelectorAll('.cs-wce-block'))
+        .sort((a, b) => Number(a.dataset.blockIndex || 0) - Number(b.dataset.blockIndex || 0));
+      blocks.forEach((b) => restored.appendChild(b));
+      stream.parentNode.insertBefore(restored, stream);
+      reattachDetachedMeta(restored, restored);
+      stream.remove();
+    });
+
     bubble.querySelectorAll('.cs-writing-card').forEach((card) => {
-      const bodyEl = card.querySelector('.cogni-main-body-copy');
+      const bodyEl = card.querySelector('.cogni-main-body-copy') || card.querySelector('.cs-writing-card-body');
       if (bodyEl && card.parentNode) {
         reattachDetachedMeta(bodyEl, card);
         card.parentNode.insertBefore(bodyEl, card);
       }
       card.remove();
     });
-    msg.classList.remove('has-writing-card', 'has-doc-card');
+    msg.classList.remove('has-writing-card', 'has-wce-stream', 'has-doc-card');
   }
 
   function enhanceDocumentCards() {
@@ -3317,9 +3522,15 @@
       delete bubble.dataset.docKind;
       bubble.querySelector(':scope > .cs-doc-toolbar')?.remove();
 
+      // Already partitioned into independent top-level stream layout — keep intact
+      if (bubble.querySelector('.cs-wce-stream-layout')) {
+        msg.classList.add('has-writing-card', 'has-wce-stream');
+        return;
+      }
+
       const bodyEl = getWritingBodyEl(bubble);
       if (!bodyEl) {
-        msg.classList.remove('has-writing-card', 'has-doc-card');
+        msg.classList.remove('has-writing-card', 'has-wce-stream', 'has-doc-card');
         return;
       }
 
@@ -3343,6 +3554,10 @@
       wrapBodyInWritingCard(msg, bubble, bodyEl);
     });
 
+    if (window.CogniWritingCardEngine && typeof window.CogniWritingCardEngine.enhanceAll === 'function') {
+      window.CogniWritingCardEngine.enhanceAll(chatBody);
+    }
+
     // Single capture-phase delegate handles icon-only Copy & Expand cleanly across streaming DOM swaps
     if (!chatBody.dataset.csDocDelegated) {
       chatBody.dataset.csDocDelegated = '1';
@@ -3350,19 +3565,24 @@
         const btn = e.target.closest('.cs-writing-card [data-doc-act]');
         if (!btn) return;
         const card = btn.closest('.cs-writing-card');
-        const bodyEl = card && card.querySelector('.cogni-main-body-copy');
-        if (!card || !bodyEl) return;
+        const targetEl = card && (card.querySelector('.cogni-main-body-copy') || card.querySelector('.cs-writing-card-body'));
+        if (!card || !targetEl) return;
         e.stopPropagation();
         const act = btn.getAttribute('data-doc-act');
         if (act === 'copy') {
           try {
-            await navigator.clipboard.writeText(getWritingCardCleanText(bodyEl));
+            await navigator.clipboard.writeText(getWritingCardCleanText(targetEl));
             showToast('Copied');
           } catch (err) {
             showToast('Copy failed');
           }
         } else if (act === 'expand') {
-          openExpandedWritingView('Writing', getWritingCardCleanHtml(bodyEl), getWritingCardCleanText(bodyEl));
+          const streamRoot = card.closest('.cs-wce-stream-layout');
+          const expandSource = streamRoot || targetEl;
+          const expHtml = streamRoot
+            ? `<div class="cs-wce-stream-layout">${getWritingCardCleanHtml(streamRoot)}</div>`
+            : getWritingCardCleanHtml(expandSource);
+          openExpandedWritingView('Writing', expHtml, getWritingCardCleanText(expandSource));
         }
       }, true);
     }

@@ -20,6 +20,16 @@
  *   - puter        — Puter.js user-pays free monthly account allowance (opt-in only)
  */
 
+const promptEngine = require('./image-prompt-engine.js');
+const {
+  STYLE_PRESETS,
+  detectImageIntent,
+  buildStructuredPrompt,
+  optimizePromptForProvider,
+  buildLlmPromptDirectorInstruction,
+  getPromptConfigCatalog,
+} = promptEngine;
+
 const EXHAUSTED_MESSAGE = 'Free image-generation capacity is temporarily unavailable. Please try again later.';
 
 const SECRET_RE = [
@@ -119,52 +129,8 @@ function sanitizeDownloadFilename(name, ext = 'png') {
 }
 
 /* ==========================================================================
-   STYLE PRESETS, ASPECT RATIOS & PROMPT INTELLIGENCE
+   ASPECT RATIOS, QUALITY PROFILES & PROMPT INTELLIGENCE (via image-prompt-engine.js)
    ========================================================================== */
-const STYLE_PRESETS = {
-  auto: { label: 'Auto', boost: '' },
-  photorealistic: {
-    label: 'Photorealistic',
-    boost: 'photorealistic photography, natural textures, authentic lighting, sharp focus, 35mm lens depth of field, high dynamic range',
-  },
-  cinematic: {
-    label: 'Cinematic',
-    boost: 'cinematic film still, dramatic lighting, rich atmospheric depth, balanced wide composition, subtle film grain, color graded',
-  },
-  digital_art: {
-    label: 'Digital Art',
-    boost: 'polished digital concept art, expressive brushwork, intricate detail, cohesive color palette, professional illustration',
-  },
-  illustration: {
-    label: 'Illustration',
-    boost: 'clean editorial illustration, crisp lines, harmonious flat and shaded tones, thoughtful visual storytelling',
-  },
-  '3d_render': {
-    label: '3D Render',
-    boost: 'high-detail 3D render, physically based materials, global illumination, soft ambient occlusion, studio lighting',
-  },
-  anime: {
-    label: 'Anime',
-    boost: 'detailed anime artwork, expressive line art, vibrant atmospheric lighting, clean cel shading, scenic background',
-  },
-  minimalist: {
-    label: 'Minimalist',
-    boost: 'minimalist aesthetic, generous negative space, clean geometric balance, restrained muted color palette, crisp composition',
-  },
-  watercolor: {
-    label: 'Watercolor',
-    boost: 'hand-painted watercolor art, soft translucent pigment washes, delicate paper texture, gentle natural blending',
-  },
-  architecture: {
-    label: 'Architecture',
-    boost: 'architectural photography, symmetrical perspective, natural daylight, authentic material textures, crisp vertical lines',
-  },
-  product: {
-    label: 'Product Shot',
-    boost: 'commercial studio product photography, soft diffused key lighting, clean uncluttered backdrop, crisp specular highlights',
-  },
-};
-
 const ASPECT_RATIOS = {
   '1:1': { label: '1:1 Square', width: 1024, height: 1024, hordeW: 512, hordeH: 512 },
   '16:9': { label: '16:9 Landscape', width: 1024, height: 576, hordeW: 576, hordeH: 384 },
@@ -189,7 +155,8 @@ const SAFETY_BLOCK_PATTERNS = [
 function checkImagePromptSafety(prompt) {
   const txt = String(prompt || '').trim();
   if (!txt) return { safe: false, reason: 'Prompt cannot be empty.' };
-  if (txt.length > 1500) return { safe: false, reason: 'Prompt must be 1,500 characters or fewer.' };
+  // Generous technical ceiling only (no arbitrary short word limit)
+  if (txt.length > 12000) return { safe: false, reason: 'Prompt exceeds maximum supported payload length (12,000 characters).' };
   for (const re of SAFETY_BLOCK_PATTERNS) {
     if (re.test(txt)) {
       return { safe: false, reason: 'This prompt cannot be processed due to safety guidelines.' };
@@ -199,51 +166,65 @@ function checkImagePromptSafety(prompt) {
 }
 
 function enhancePrompt(rawPrompt, opts = {}) {
-  const base = String(rawPrompt || '').replace(/\s+/g, ' ').trim();
-  if (!base) return { enhanced: '', additions: [], negativePrompt: '' };
+  return buildStructuredPrompt(rawPrompt, opts);
+}
 
-  const styleKey = STYLE_PRESETS[opts.style] ? opts.style : 'auto';
-  const stylePreset = STYLE_PRESETS[styleKey];
-  const lower = base.toLowerCase();
-  const additions = [];
+async function enhancePromptWithFreeLlm(rawPrompt, opts = {}) {
+  const deterministic = buildStructuredPrompt(rawPrompt, opts);
+  const mode = String(opts.mode || 'enhance').toLowerCase();
+  if (opts.useAiDirector === false || mode === 'simplify') {
+    return { ...deterministic, enhancedBy: 'prompt_director_local' };
+  }
+  try {
+    const chatMod = require('./chat.js');
+    if (!chatMod || !chatMod.router || typeof chatMod.router.execute !== 'function') {
+      return { ...deterministic, enhancedBy: 'prompt_director_local' };
+    }
+    const sysInst = buildLlmPromptDirectorInstruction({
+      mode,
+      category: deterministic.category,
+      style: deterministic.style,
+    });
+    const extraHints = [
+      opts.lighting && opts.lighting !== 'auto' ? `Lighting: ${opts.lighting.replace(/_/g, ' ')}` : '',
+      opts.cameraAngle && opts.cameraAngle !== 'auto' ? `Camera angle: ${opts.cameraAngle.replace(/_/g, ' ')}` : '',
+      opts.composition && opts.composition !== 'auto' ? `Composition: ${opts.composition.replace(/_/g, ' ')}` : '',
+      opts.colorPalette && opts.colorPalette !== 'auto' ? `Color palette: ${opts.colorPalette.replace(/_/g, ' ')}` : '',
+      opts.editMode && opts.editInstruction ? `Edit instruction: ${opts.editInstruction}` : '',
+    ].filter(Boolean).join('. ');
 
-  if (stylePreset.boost) additions.push(stylePreset.boost);
+    const userMsg = extraHints
+      ? `User image idea: ${deterministic.original}\nRequested creative settings: ${extraHints}`
+      : `User image idea: ${deterministic.original}`;
 
-  const combinedLower = `${lower} ${stylePreset.boost.toLowerCase()}`;
-  if (!/\b(composition|framing|close[- ]?up|wide[- ]?shot|aerial|portrait|centered|rule of thirds)\b/.test(combinedLower)) {
-    additions.push('balanced composition');
-  }
-  if (!/\b(light|lighting|lit|golden hour|neon|sunset|sunrise|daylight|shadow|dramatic|glow)\b/.test(combinedLower)) {
-    additions.push('natural volumetric lighting');
-  }
-  if (!/\b(lens|camera|shot on|mm|angle|perspective|depth of field|bokeh)\b/.test(combinedLower) && (styleKey === 'photorealistic' || styleKey === 'cinematic' || styleKey === 'product')) {
-    additions.push('clear perspective and shallow depth of field');
-  }
-  if (!/\b(color|palette|monochrome|pastel|vibrant|warm|cool|tones?)\b/.test(combinedLower)) {
-    additions.push('rich cohesive color palette');
-  }
-  if (!/\b(atmosphere|mood|serene|futuristic|cozy|moody|ethereal|crisp|energetic)\b/.test(combinedLower)) {
-    additions.push('immersive atmosphere');
-  }
-  if (!/\b(detailed|high resolution|sharp|4k|8k|crisp)\b/.test(combinedLower)) {
-    additions.push('fine intricate detail, sharp focus');
-  }
-
-  const editHint = opts.editMode && opts.editInstruction
-    ? `, applied edit: ${String(opts.editInstruction).trim()}`
-    : '';
-  const enhanced = additions.length
-    ? `${base}${editHint}, ${additions.join(', ')}`
-    : `${base}${editHint}`;
-
-  const defaultNeg = 'blurry, low quality, distorted anatomy, watermark, text artifacts, oversaturated, duplicate limbs';
-  return {
-    original: base,
-    enhanced: enhanced.slice(0, 1450),
-    additions,
-    style: styleKey,
-    negativePrompt: String(opts.negativePrompt || defaultNeg).trim(),
-  };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5500);
+    try {
+      const res = await chatMod.router.execute({
+        system: sysInst,
+        messages: [{ role: 'user', content: userMsg }],
+        attachments: [],
+        signal: ctrl.signal,
+        timeoutMs: 5200,
+        stream: false,
+      });
+      clearTimeout(timer);
+      const aiText = res && res.ok && res.text
+        ? String(res.text).replace(/^["'`]+|["'`]+$/g, '').replace(/\s+/g, ' ').trim()
+        : '';
+      if (aiText && aiText.length >= 16 && checkImagePromptSafety(aiText).safe) {
+        return {
+          ...deterministic,
+          enhanced: aiText,
+          enhancedBy: `free_llm:${res.provider || 'router'}`,
+          providerUsed: res.provider || null,
+        };
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch { /* fall back gracefully to local category-specific prompt director */ }
+  return { ...deterministic, enhancedBy: 'prompt_director_local' };
 }
 
 function classifyEditOperation(instruction = '') {
@@ -834,6 +815,7 @@ function createImageEngine(deps = {}) {
       styles: Object.entries(STYLE_PRESETS).map(([id, s]) => ({ id, label: s.label })),
       aspectRatios: Object.entries(ASPECT_RATIOS).map(([id, r]) => ({ id, label: r.label, width: r.width, height: r.height })),
       qualities: Object.entries(QUALITY_PROFILES).map(([id, q]) => ({ id, label: q.label })),
+      promptConfig: getPromptConfigCatalog(),
       providers: [...serverProviders, ...clientProviders],
       checkedAt: new Date().toISOString(),
     };
@@ -856,6 +838,7 @@ function createImageEngine(deps = {}) {
 
   async function generateImage(input = {}, signal = null) {
     const rawPrompt = String(input.prompt || '').trim();
+    const originalPromptInput = String(input.originalPrompt || rawPrompt).trim();
     const safety = checkImagePromptSafety(rawPrompt);
     if (!safety.safe) {
       return { ok: false, statusCode: 400, error: safety.reason, code: 'unsafe_or_invalid_prompt' };
@@ -876,11 +859,23 @@ function createImageEngine(deps = {}) {
     const enhancedObj = useEnhancer
       ? enhancePrompt(rawPrompt, {
           style,
+          mode: input.promptMode || 'enhance',
+          lighting: input.lighting,
+          cameraAngle: input.cameraAngle,
+          composition: input.composition,
+          colorPalette: input.colorPalette,
           negativePrompt: input.negativePrompt,
           editMode: isEdit,
           editInstruction: input.editInstruction,
         })
-      : { original: rawPrompt, enhanced: rawPrompt, additions: [], negativePrompt: String(input.negativePrompt || '').trim() };
+      : {
+          original: rawPrompt,
+          enhanced: rawPrompt,
+          category: promptEngine.detectCategory(rawPrompt, style),
+          categoryLabel: (promptEngine.CATEGORY_PROFILES[promptEngine.detectCategory(rawPrompt, style)] || {}).label || 'General',
+          additions: [],
+          negativePrompt: String(input.negativePrompt || '').trim(),
+        };
 
     const reqPayload = {
       prompt: enhancedObj.enhanced,
@@ -938,7 +933,12 @@ function createImageEngine(deps = {}) {
       st.totalRequests++;
       st.dailyRequests++;
       try {
-        const result = await adapter.generate(reqPayload, signal);
+        const providerMaxChars = adapter.id === 'aihorde' ? 1000 : (adapter.id === 'cloudflare' ? 2048 : 0);
+        const providerPrompt = optimizePromptForProvider(reqPayload.prompt, providerMaxChars);
+        const providerReq = providerPrompt !== reqPayload.prompt
+          ? { ...reqPayload, prompt: providerPrompt }
+          : reqPayload;
+        const result = await adapter.generate(providerReq, signal);
         const latencyMs = Date.now() - t0;
         st.totalSuccesses++;
         st.lastLatencyMs = latencyMs;
@@ -953,8 +953,11 @@ function createImageEngine(deps = {}) {
         return {
           ok: true,
           ...result,
-          originalPrompt: rawPrompt,
+          originalPrompt: originalPromptInput,
           enhancedPrompt: enhancedObj.enhanced,
+          promptOptimizedForProvider: providerPrompt !== reqPayload.prompt,
+          category: enhancedObj.category || null,
+          categoryLabel: enhancedObj.categoryLabel || null,
           style,
           aspectRatio,
           quality,
@@ -1101,15 +1104,19 @@ async function handler(req, res) {
     if (!safety.safe) {
       return res.status(400).json({ ok: false, error: safety.reason });
     }
-    return res.status(200).json({
-      ok: true,
-      ...enhancePrompt(body.prompt, {
-        style: body.style,
-        negativePrompt: body.negativePrompt,
-        editMode: Boolean(body.editMode),
-        editInstruction: body.editInstruction,
-      }),
+    const enhanced = await enhancePromptWithFreeLlm(body.prompt, {
+      mode: body.mode || 'enhance',
+      style: body.style,
+      lighting: body.lighting,
+      cameraAngle: body.cameraAngle,
+      composition: body.composition,
+      colorPalette: body.colorPalette,
+      negativePrompt: body.negativePrompt,
+      editMode: Boolean(body.editMode),
+      editInstruction: body.editInstruction,
+      useAiDirector: body.useAiDirector !== false,
     });
+    return res.status(200).json({ ok: true, ...enhanced });
   }
 
   if (action === 'poll') {
@@ -1142,8 +1149,12 @@ async function handler(req, res) {
 module.exports = handler;
 module.exports.createImageEngine = createImageEngine;
 module.exports.enhancePrompt = enhancePrompt;
+module.exports.enhancePromptWithFreeLlm = enhancePromptWithFreeLlm;
+module.exports.detectImageIntent = detectImageIntent;
 module.exports.checkImagePromptSafety = checkImagePromptSafety;
 module.exports.classifyEditOperation = classifyEditOperation;
+module.exports.optimizePromptForProvider = optimizePromptForProvider;
+module.exports.getPromptConfigCatalog = getPromptConfigCatalog;
 module.exports.EXHAUSTED_MESSAGE = EXHAUSTED_MESSAGE;
 module.exports.scrubSecrets = scrubSecrets;
 module.exports.getImageDimensionsFromBuffer = getImageDimensionsFromBuffer;

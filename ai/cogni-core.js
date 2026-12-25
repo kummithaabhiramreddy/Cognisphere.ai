@@ -2394,6 +2394,7 @@
     if (analysis.isComparison) {
       rules.push('Comparison format: Present a clean Markdown comparison table plus a concise recommendation noting key trade-offs/limitations.');
     }
+    rules.push('Rich multi-content formatting: Use the best visual component for each part — Markdown headings/lists/tables for structure, fenced ```lang code blocks with immediate ```output blocks for programs, LaTeX (\\(...\\) / \\[...\\]) for math, ```mermaid fenced blocks ONLY when a flowchart/architecture/decision-tree diagram genuinely helps, and ```chart JSON blocks ({"type":"bar|line|pie|scatter","title":"...","labels":[...],"values":[...]} or {"type":"scatter","title":"...","points":[{"x":1,"y":2}]}) ONLY for real supplied or calculated numeric data (never invent chart numbers).');
     if (analysis.isTutorial) {
       rules.push('Tutorial format: Use clear numbered steps from start to finish.');
     }
@@ -2420,8 +2421,20 @@
       }
     }
     const qLow = String(options.query || '').toLowerCase();
-    const explicitBeginner = /\b(beginner|eli5|like\s+i['’]?m\s+5|simple\s+words|easy\s+way|from\s+scratch|new\s+to|for\s+kids|explain\s+simply)\b/i.test(qLow);
+    const explicitBrief = /\b(briefly|short\s+answer|concise|give\s+only\s+the\s+answer|only\s+the\s+answer|just\s+the\s+answer|in\s+one\s+line|one\s+sentence|tl;?dr|quick\s+answer)\b/i.test(qLow);
+    const explicitDetailed = /\b(in\s+detail|complete\s+explanation|all\s+possible\s+details|comprehensive|full\s+explanation|study\s+guide|complete\s+guide|complete\s+notes|step\s+by\s+step|expand\s+this|detailed|in[- ]?depth|everything\s+about|full\s+tutorial|thoroughly|elaborate|essay|article|report)\b/i.test(qLow);
+    const explicitContinue = /^\s*(?:continue|keep\s+going|go\s+on|next\s+part|continue\s+from\s+where)\b/i.test(qLow);
+    const explicitBeginner = /\b(beginner|eli5|like\s+i['’]?m\s+5|simple\s+words|easy\s+way|easier\s+to\s+understand|from\s+scratch|new\s+to|for\s+kids|explain\s+simply)\b/i.test(qLow);
     const explicitAdvanced = /\b(advanced|deep\s+dive|internals|architecture|concurrency|time\s+complexity|benchmark|production[\s-]?grade|rfc|distributed\s+systems|kernel|compiler)\b/i.test(qLow);
+    if (explicitContinue) {
+      rules.push('Continuation mode: Continue seamlessly right from where your previous message stopped. Do NOT repeat earlier sections, do NOT add a greeting or apology, and preserve the exact same headings/formatting style.');
+    } else if (explicitBrief && !explicitDetailed) {
+      rules.push('Length control (BRIEF): The user asked for a short/direct answer. Respond concisely and accurately with zero filler or unnecessary sections.');
+    } else if (explicitDetailed) {
+      rules.push('Length control (UNLIMITED DETAILED): There is NO artificial word limit. Cover EVERY necessary aspect, step, example, edge case, table, equation, or working code completely without shortening or cutting off. Never pad with filler — provide real substance.');
+    } else {
+      rules.push('Adaptive length: Match response length naturally to complexity — concise for simple factual questions, comprehensive and well-structured for complex/educational/technical requests with NO artificial word cap.');
+    }
     if (explicitBeginner && !explicitAdvanced) {
       rules.push('Audience level (Beginner): Use plain, everyday English. Define every technical term the first time it appears, explain why it works, and give one relatable real-world example.');
     } else if (explicitAdvanced && !explicitBeginner) {

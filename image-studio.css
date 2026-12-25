@@ -170,6 +170,83 @@
   line-height: 1.5;
 }
 
+.cis-textarea-tall {
+  min-height: 108px;
+  max-height: 280px;
+}
+
+.cis-prompt-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.cis-mode-btn {
+  font-size: 11px;
+  padding: 0 8px;
+  height: 25px;
+  background: #1B1B1B;
+  border-color: #323232;
+  color: #D8D8D8;
+}
+
+.cis-mode-btn:hover:not(:disabled) {
+  background: #2C2C2C;
+  border-color: #555555;
+  color: #FFFFFF;
+}
+
+.cis-cat-tag,
+.cis-engine-tag {
+  font-size: 10px;
+  font-weight: 500;
+  color: #CFCFCF;
+  background: #222222;
+  border: 1px solid #383838;
+  border-radius: 999px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.cis-engine-tag:empty {
+  display: none;
+}
+
+.cis-choice-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.cis-choice-pill {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid #323232;
+  background: #1A1A1A;
+  color: #CFCFCF;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.cis-choice-pill:has(input:checked) {
+  background: #2D2D2D;
+  border-color: #666666;
+  color: #FFFFFF;
+}
+
+.cis-choice-pill input {
+  accent-color: #F5F5F5;
+  margin: 0;
+}
+
 .cis-row-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;

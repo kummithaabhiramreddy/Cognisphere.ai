@@ -173,11 +173,17 @@
         wsTab: wsOpen ? (overrides.wsTab || ws.tab || 'details') : 'details',
         prompt: document.getElementById('cisPrompt')?.value ?? '',
         enhancedPrompt: document.getElementById('cisEnhancedPrompt')?.value ?? '',
+        promptCategory: document.getElementById('cisPromptMeta')?.dataset?.category ?? '',
+        promptSourceMode: document.querySelector('input[name="cisPromptChoice"]:checked')?.value || 'enhanced',
         style: document.getElementById('cisStyle')?.value ?? 'auto',
         aspectRatio: document.getElementById('cisAspect')?.value ?? '1:1',
         quality: document.getElementById('cisQuality')?.value ?? 'balanced',
         count: document.getElementById('cisCount')?.value ?? '1',
         provider: document.getElementById('cisProvider')?.value || pendingProviderRestore || 'auto',
+        lighting: document.getElementById('cisLighting')?.value ?? 'auto',
+        cameraAngle: document.getElementById('cisCameraAngle')?.value ?? 'auto',
+        composition: document.getElementById('cisComposition')?.value ?? 'auto',
+        colorPalette: document.getElementById('cisColorPalette')?.value ?? 'auto',
       };
       localStorage.setItem(STUDIO_STATE_KEY, JSON.stringify(next));
     } catch { /* ignore storage quota errors */ }
@@ -203,6 +209,22 @@
     setVal('cisAspect', st.aspectRatio);
     setVal('cisQuality', st.quality);
     setVal('cisCount', st.count);
+    setVal('cisLighting', st.lighting);
+    setVal('cisCameraAngle', st.cameraAngle);
+    setVal('cisComposition', st.composition);
+    setVal('cisColorPalette', st.colorPalette);
+    if (st.promptSourceMode) {
+      const radio = document.querySelector(`input[name="cisPromptChoice"][value="${st.promptSourceMode}"]`);
+      if (radio) radio.checked = true;
+    }
+    if (st.promptCategory) {
+      const metaEl = document.getElementById('cisPromptMeta');
+      if (metaEl) {
+        metaEl.dataset.category = st.promptCategory;
+        metaEl.textContent = st.promptCategory;
+        metaEl.style.display = 'inline-flex';
+      }
+    }
     if (st.provider) {
       pendingProviderRestore = String(st.provider);
       setVal('cisProvider', st.provider);
@@ -430,18 +452,33 @@
           <aside class="cis-config">
             <div class="cis-field">
               <div class="cis-label-row">
-                <label class="cis-label" for="cisPrompt">Prompt</label>
-                <button type="button" class="cis-btn xs" id="cisEnhanceBtn">Enhance Prompt</button>
+                <label class="cis-label" for="cisPrompt">Original Prompt</label>
+                <span class="cis-cat-tag" id="cisPromptMeta" style="display:none;"></span>
               </div>
-              <textarea id="cisPrompt" class="cis-textarea" placeholder="Describe the image you want to generate (e.g. A futuristic eco-city at sunset over a calm river)"></textarea>
+              <textarea id="cisPrompt" class="cis-textarea" placeholder="Describe what you imagine — simple or detailed (e.g. Minimalist geometric logo for &quot;CogniSphere&quot;, or cinematic portrait in rain)"></textarea>
+              <div class="cis-prompt-tools" id="cisPromptTools">
+                <button type="button" class="cis-btn xs cis-mode-btn" data-pmode="enhance">Enhance</button>
+                <button type="button" class="cis-btn xs cis-mode-btn" data-pmode="details">Details</button>
+                <button type="button" class="cis-btn xs cis-mode-btn" data-pmode="realistic">Realistic</button>
+                <button type="button" class="cis-btn xs cis-mode-btn" data-pmode="cinematic">Cinematic</button>
+                <button type="button" class="cis-btn xs cis-mode-btn" data-pmode="simplify">Simplify</button>
+                <button type="button" class="cis-btn xs cis-mode-btn" id="cisStyleSwapBtn" data-pmode="style_change">Apply Style</button>
+              </div>
             </div>
 
             <div class="cis-field" id="cisEnhancedWrap" style="display:none;">
               <div class="cis-label-row">
-                <label class="cis-label" for="cisEnhancedPrompt">Enhanced Prompt (Editable)</label>
-                <button type="button" class="cis-btn xs" id="cisClearEnhancedBtn">Reset</button>
+                <label class="cis-label" for="cisEnhancedPrompt">Final Editable Prompt</label>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="cis-engine-tag" id="cisEnhancedBy"></span>
+                  <button type="button" class="cis-btn xs" id="cisClearEnhancedBtn">Reset</button>
+                </div>
               </div>
-              <textarea id="cisEnhancedPrompt" class="cis-textarea" style="min-height:66px;"></textarea>
+              <textarea id="cisEnhancedPrompt" class="cis-textarea cis-textarea-tall" placeholder="AI-enhanced prompt appears here — edit freely with no length cap"></textarea>
+              <div class="cis-choice-row" role="radiogroup" aria-label="Prompt to generate with">
+                <label class="cis-choice-pill"><input type="radio" name="cisPromptChoice" value="enhanced" checked /> Use Enhanced</label>
+                <label class="cis-choice-pill"><input type="radio" name="cisPromptChoice" value="original" /> Use Original</label>
+              </div>
             </div>
 
             <div class="cis-row-2">
@@ -450,13 +487,18 @@
                 <select id="cisStyle" class="cis-select">
                   <option value="auto">Auto</option>
                   <option value="photorealistic">Photorealistic</option>
+                  <option value="professional_photo">Pro Photography</option>
                   <option value="cinematic">Cinematic</option>
+                  <option value="anime">Anime</option>
+                  <option value="3d_render">3D Render</option>
                   <option value="digital_art">Digital Art</option>
                   <option value="illustration">Illustration</option>
-                  <option value="3d_render">3D Render</option>
-                  <option value="anime">Anime</option>
-                  <option value="minimalist">Minimalist</option>
                   <option value="watercolor">Watercolor</option>
+                  <option value="oil_painting">Oil Painting</option>
+                  <option value="minimalist">Minimalist</option>
+                  <option value="cyberpunk">Cyberpunk</option>
+                  <option value="cartoon">Cartoon</option>
+                  <option value="sketch">Sketch</option>
                   <option value="architecture">Architecture</option>
                   <option value="product">Product Shot</option>
                 </select>
@@ -478,7 +520,7 @@
                 <label class="cis-label" for="cisQuality">Quality</label>
                 <select id="cisQuality" class="cis-select">
                   <option value="fast">Fast</option>
-                  <option value="balanced" selected>Balanced</option>
+                  <option value="balanced" selected>Standard</option>
                   <option value="high">High</option>
                 </select>
               </div>
@@ -492,6 +534,69 @@
                 </select>
               </div>
             </div>
+
+            <details class="cis-advanced">
+              <summary>Creative Controls (Lighting, Camera, Palette)</summary>
+              <div class="cis-advanced-inner">
+                <div class="cis-row-2">
+                  <div class="cis-field">
+                    <label class="cis-label" for="cisLighting">Lighting</label>
+                    <select id="cisLighting" class="cis-select">
+                      <option value="auto">Auto</option>
+                      <option value="natural_daylight">Natural Daylight</option>
+                      <option value="golden_hour">Golden Hour</option>
+                      <option value="blue_hour">Blue Hour</option>
+                      <option value="studio_softbox">Studio Softbox</option>
+                      <option value="dramatic_chiaroscuro">Dramatic / Moody</option>
+                      <option value="backlit_rim">Backlit Rim</option>
+                      <option value="overcast">Soft Overcast</option>
+                      <option value="neon_night">Neon Night</option>
+                    </select>
+                  </div>
+                  <div class="cis-field">
+                    <label class="cis-label" for="cisCameraAngle">Camera Angle</label>
+                    <select id="cisCameraAngle" class="cis-select">
+                      <option value="auto">Auto</option>
+                      <option value="eye_level">Eye-Level</option>
+                      <option value="low_angle">Low Angle</option>
+                      <option value="high_angle">High Angle</option>
+                      <option value="close_up">Close-Up</option>
+                      <option value="wide_shot">Wide Establishing</option>
+                      <option value="overhead">Top-Down / Flat Lay</option>
+                      <option value="macro">Macro Detail</option>
+                      <option value="three_quarter">3/4 Dynamic</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="cis-row-2">
+                  <div class="cis-field">
+                    <label class="cis-label" for="cisComposition">Composition</label>
+                    <select id="cisComposition" class="cis-select">
+                      <option value="auto">Auto</option>
+                      <option value="rule_of_thirds">Rule of Thirds</option>
+                      <option value="centered_symmetrical">Centered &amp; Symmetrical</option>
+                      <option value="minimal_negative_space">Negative Space</option>
+                      <option value="leading_lines">Leading Lines</option>
+                      <option value="layered_depth">Layered Foreground</option>
+                      <option value="editorial_grid">Editorial Grid</option>
+                    </select>
+                  </div>
+                  <div class="cis-field">
+                    <label class="cis-label" for="cisColorPalette">Color Palette</label>
+                    <select id="cisColorPalette" class="cis-select">
+                      <option value="auto">Auto</option>
+                      <option value="natural_true">True-to-Life</option>
+                      <option value="warm_earthy">Warm &amp; Earthy</option>
+                      <option value="cool_teal">Cool Atmospheric</option>
+                      <option value="monochrome_bw">Monochrome / B&amp;W</option>
+                      <option value="pastel_soft">Soft Pastel</option>
+                      <option value="high_contrast_vibrant">Vibrant Editorial</option>
+                      <option value="neutral_minimal">Neutral Minimal</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </details>
 
             <div class="cis-field">
               <label class="cis-label" for="cisProvider">Free Provider</label>
@@ -594,11 +699,20 @@
       fetchProviders();
       notify('Provider status refreshed');
     });
-    document.getElementById('cisEnhanceBtn').addEventListener('click', runPromptEnhance);
+    document.querySelectorAll('#cisPromptTools [data-pmode]').forEach((btn) => {
+      btn.addEventListener('click', () => runPromptEnhance(btn.getAttribute('data-pmode'), btn));
+    });
     document.getElementById('cisClearEnhancedBtn').addEventListener('click', () => {
       document.getElementById('cisEnhancedPrompt').value = '';
       document.getElementById('cisEnhancedWrap').style.display = 'none';
+      const metaEl = document.getElementById('cisPromptMeta');
+      if (metaEl) { metaEl.style.display = 'none'; metaEl.dataset.category = ''; }
+      const byEl = document.getElementById('cisEnhancedBy');
+      if (byEl) byEl.textContent = '';
       saveStudioState();
+    });
+    document.querySelectorAll('input[name="cisPromptChoice"]').forEach((r) => {
+      r.addEventListener('change', () => saveStudioState());
     });
     document.getElementById('cisGenerateBtn').addEventListener('click', () => runGenerate());
     document.getElementById('cisRefInput').addEventListener('change', handleReferenceUpload);
@@ -610,7 +724,7 @@
     });
 
     // Persist draft form changes so refresh keeps your prompt & settings intact
-    ['cisPrompt', 'cisEnhancedPrompt', 'cisStyle', 'cisAspect', 'cisQuality', 'cisCount', 'cisProvider'].forEach((fid) => {
+    ['cisPrompt', 'cisEnhancedPrompt', 'cisStyle', 'cisAspect', 'cisQuality', 'cisCount', 'cisProvider', 'cisLighting', 'cisCameraAngle', 'cisComposition', 'cisColorPalette'].forEach((fid) => {
       const el = document.getElementById(fid);
       if (!el) return;
       el.addEventListener('input', () => saveStudioState());
@@ -811,7 +925,7 @@
 
     const navHtml = ws.sourceList.length > 1
       ? `<button type="button" class="cis-ws-nav-arrow prev" id="cisWsPrevBtn" aria-label="Previous image">‹</button>` +
-        `<button type="button" class="cis-ws-nav-arrow next" id="cisWsNextBtn" aria-label="Next image">›</button>`
+      `<button type="button" class="cis-ws-nav-arrow next" id="cisWsNextBtn" aria-label="Next image">›</button>`
       : '';
 
     const updateZoomReadout = (imgEl) => {
@@ -1385,38 +1499,61 @@
     });
   }
 
-  async function runPromptEnhance() {
+  async function runPromptEnhance(mode = 'enhance', triggerBtn = null) {
     const promptEl = document.getElementById('cisPrompt');
-    const raw = (promptEl.value || '').trim();
-    if (!raw) { notify('Enter a prompt first'); promptEl.focus(); return; }
-    const btn = document.getElementById('cisEnhanceBtn');
-    btn.disabled = true;
-    btn.textContent = 'Enhancing...';
+    const enhancedEl = document.getElementById('cisEnhancedPrompt');
+    const baseText = (mode === 'details' && document.getElementById('cisEnhancedWrap').style.display !== 'none' && enhancedEl.value.trim())
+      ? enhancedEl.value.trim()
+      : (promptEl.value || '').trim();
+    if (!baseText) { notify('Enter a prompt first'); promptEl.focus(); return; }
+
+    const allBtns = Array.from(document.querySelectorAll('#cisPromptTools [data-pmode]'));
+    const origLabel = triggerBtn ? triggerBtn.textContent : '';
+    allBtns.forEach((b) => { b.disabled = true; });
+    if (triggerBtn) triggerBtn.textContent = '...';
     try {
       const r = await fetch('/api/image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'enhance',
-          prompt: raw,
+          mode,
+          prompt: baseText,
           style: document.getElementById('cisStyle').value,
+          lighting: document.getElementById('cisLighting')?.value || 'auto',
+          cameraAngle: document.getElementById('cisCameraAngle')?.value || 'auto',
+          composition: document.getElementById('cisComposition')?.value || 'auto',
+          colorPalette: document.getElementById('cisColorPalette')?.value || 'auto',
           negativePrompt: document.getElementById('cisNegPrompt').value,
           editMode: Boolean(referenceImage),
         }),
       });
       const data = await r.json();
       if (!r.ok || !data.ok) throw new Error(data.error || 'Could not enhance prompt');
-      document.getElementById('cisEnhancedPrompt').value = data.enhanced;
+      enhancedEl.value = data.enhanced;
       document.getElementById('cisEnhancedWrap').style.display = 'flex';
+      const enhRadio = document.querySelector('input[name="cisPromptChoice"][value="enhanced"]');
+      if (enhRadio) enhRadio.checked = true;
+      const metaEl = document.getElementById('cisPromptMeta');
+      if (metaEl && data.categoryLabel) {
+        metaEl.textContent = data.categoryLabel;
+        metaEl.dataset.category = data.categoryLabel;
+        metaEl.style.display = 'inline-flex';
+      }
+      const byEl = document.getElementById('cisEnhancedBy');
+      if (byEl) {
+        byEl.textContent = String(data.enhancedBy || '').startsWith('free_llm:') ? 'AI Director' : 'Smart Director';
+      }
       if (data.negativePrompt && !document.getElementById('cisNegPrompt').value) {
         document.getElementById('cisNegPrompt').value = data.negativePrompt;
       }
-      notify('Prompt enhanced — editable before generating');
+      saveStudioState();
+      notify(`Prompt updated (${data.categoryLabel || mode}) — editable before generating`);
     } catch (err) {
       notify(err.message || 'Prompt enhancement failed');
     } finally {
-      btn.disabled = false;
-      btn.textContent = 'Enhance Prompt';
+      allBtns.forEach((b) => { b.disabled = false; });
+      if (triggerBtn) triggerBtn.textContent = origLabel;
     }
   }
 
@@ -1453,7 +1590,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'cancel', provider: activeJob.provider, jobId: activeJob.jobId }),
-      }).catch(() => {});
+      }).catch(() => { });
       activeJob = null;
     }
     const genBtn = document.getElementById('cisGenerateBtn');
@@ -1482,7 +1619,9 @@
     const rawPrompt = String(overrides.prompt !== undefined ? overrides.prompt : promptInput.value || '').trim();
     if (!rawPrompt) { notify('Enter an image prompt first'); promptInput.focus(); return; }
 
+    const promptChoice = document.querySelector('input[name="cisPromptChoice"]:checked')?.value || 'enhanced';
     const useEdited = !overrides.prompt
+      && promptChoice === 'enhanced'
       && document.getElementById('cisEnhancedWrap').style.display !== 'none'
       && enhancedInput.value.trim();
 
@@ -1491,12 +1630,16 @@
     const quality = overrides.quality || document.getElementById('cisQuality').value;
     const count = Number(overrides.count || document.getElementById('cisCount').value) || 1;
     const provider = overrides.provider || document.getElementById('cisProvider').value;
+    const lighting = overrides.lighting || document.getElementById('cisLighting')?.value || 'auto';
+    const cameraAngle = overrides.cameraAngle || document.getElementById('cisCameraAngle')?.value || 'auto';
+    const composition = overrides.composition || document.getElementById('cisComposition')?.value || 'auto';
+    const colorPalette = overrides.colorPalette || document.getElementById('cisColorPalette')?.value || 'auto';
     const negativePrompt = document.getElementById('cisNegPrompt').value.trim();
     const seedVal = overrides.seed !== undefined ? overrides.seed : document.getElementById('cisSeed').value.trim();
     const denoisingStrength = Number(document.getElementById('cisDenoise').value) || 0.65;
     const autoEnhance = overrides.enhance !== undefined
       ? Boolean(overrides.enhance)
-      : (!useEdited && document.getElementById('cisAutoEnhance').checked);
+      : (!useEdited && promptChoice !== 'original' && document.getElementById('cisAutoEnhance').checked);
     const promptToSend = useEdited ? enhancedInput.value.trim() : rawPrompt;
     const refData = overrides.sourceImage !== undefined ? overrides.sourceImage : (referenceImage ? referenceImage.dataUrl : '');
 
@@ -1546,11 +1689,16 @@
         signal: activeAbort.signal,
         body: JSON.stringify({
           prompt: promptToSend,
+          originalPrompt: rawPrompt,
           style,
           aspectRatio,
           quality,
           count,
           provider,
+          lighting,
+          cameraAngle,
+          composition,
+          colorPalette,
           negativePrompt,
           seed: seedVal === '' ? undefined : Number(seedVal),
           sourceImage: refData || undefined,
@@ -1687,20 +1835,62 @@
   function wireNaturalLanguageTrigger() {
     if (document.body.dataset.cisNlBound) return;
     document.body.dataset.cisNlBound = '1';
-    const IMG_GEN_RE = /^(?:please\s+)?(?:generate|create|make|draw|paint|render)\s+(?:an?\s+|me\s+an?\s+)?(?:ai\s+)?(?:image|picture|photo|illustration|artwork|poster|logo|wallpaper)\s+(?:of|showing|with|for)\s+(.{4,})/i;
+    const INFO_Q_RE = /^(?:what\s+(?:is|are)|how\s+(?:does|do|to\s+learn)|why\s+|explain|describe|compare|difference\s+between|history\s+of)\b/i;
+    const TEXT_PROMPT_ASK_RE = /\b(?:image|photo|picture|portrait|video|art|poster|logo|thumbnail|midjourney|dall-?e|flux|stable\s+diffusion|ai|system|chatgpt|text)\s+prompts?\b|\bprompts?\s+(?:for|to|about)\b/i;
+    const IMG_GEN_RE = /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render|design|illustrate)\s+(?:me\s+)?(?:an?\s+|the\s+)?(?:ai\s+|realistic\s+|cinematic\s+|professional\s+|minimalist\s+|anime\s+|3d\s+|digital\s+|detailed\s+|educational\s+|scientific\s+|couple\s+|portrait\s+)*(?:image|picture|photo|photograph|portrait|illustration|artwork|poster|logo|icon|emblem|banner|wallpaper|infographic|graphic|render|sketch|painting|avatar|character|mockup|ui\s+concept|brand\s+mark|book\s+cover|album\s+cover|thumbnail|flyer)\b[\s\S]{3,}/i;
+    const IMG_EDIT_RE = /\b(?:change\s+(?:the\s+)?(?:background|lighting|sky|clothing|outfit|style)|replace\s+(?:the\s+)?background|remove\s+(?:the\s+)?(?:object|person|text|watermark|background)|make\s+it\s+(?:more\s+)?(?:realistic|cinematic|anime|3d|dramatic|brighter|darker)|convert\s+(?:it|this\s+image)\s+to|restore\s+(?:this|my)\s+photo)\b/i;
+
+    const tryIntercept = (e, inputEl) => {
+      if (!inputEl) return false;
+      const val = (inputEl.value || '').trim();
+      if (!val || INFO_Q_RE.test(val) || TEXT_PROMPT_ASK_RE.test(val)) return false;
+      if (IMG_EDIT_RE.test(val) && lastGeneratedContext && lastGeneratedContext.url && lastGeneratedContext.url.startsWith('data:image/')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        inputEl.value = '';
+        const mirror = document.getElementById('askCognispherePillInput');
+        const mainTa = document.getElementById('csMultilineTextarea');
+        if (mirror) mirror.value = '';
+        if (mainTa) mainTa.value = '';
+        open();
+        referenceImage = { dataUrl: lastGeneratedContext.url, name: 'Previous generation', mimeType: lastGeneratedContext.mimeType || 'image/jpeg' };
+        renderReferencePreview();
+        document.getElementById('cisPrompt').value = val;
+        setTimeout(() => runGenerate({ prompt: val, sourceImage: lastGeneratedContext.url }), 120);
+        return true;
+      }
+      if (IMG_GEN_RE.test(val)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        inputEl.value = '';
+        const mirror = document.getElementById('askCognispherePillInput');
+        const mainTa = document.getElementById('csMultilineTextarea');
+        if (mirror) mirror.value = '';
+        if (mainTa) mainTa.value = '';
+        const cleaned = val
+          .replace(/^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render|design|illustrate)\s+(?:me\s+)?/i, '')
+          .replace(/^(?:an?\s+|the\s+)?(?:ai\s+)?(?:image|picture|photo|photograph|illustration|artwork|render)\s+(?:of|showing|depicting|with|featuring)\s+/i, '')
+          .trim();
+        open({ prompt: cleaned || val, autoGenerate: true });
+        return true;
+      }
+      return false;
+    };
+
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.shiftKey) return;
       const t = e.target;
-      if (!t || t.id !== 'csMultilineTextarea') return;
-      const val = (t.value || '').trim();
-      if (!val) return;
-      const m = val.match(IMG_GEN_RE);
-      if (m) {
-        e.preventDefault();
-        e.stopPropagation();
-        t.value = '';
-        open({ prompt: m[1].trim(), autoGenerate: true });
-      }
+      if (!t || (t.id !== 'csMultilineTextarea' && t.id !== 'askCognispherePillInput')) return;
+      tryIntercept(e, t);
+    }, true);
+
+    document.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('#askCognispherePillSubmit') : null;
+      if (!btn) return;
+      const inputEl = document.getElementById('csMultilineTextarea') || document.getElementById('askCognispherePillInput');
+      tryIntercept(e, inputEl);
     }, true);
   }
 

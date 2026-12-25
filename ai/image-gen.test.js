@@ -75,7 +75,8 @@ async function runTests() {
 
   t('3. Safety filter blocks empty, oversized & harmful prompts', async () => {
     assert.strictEqual(checkImagePromptSafety('').safe, false);
-    assert.strictEqual(checkImagePromptSafety('x'.repeat(1600)).safe, false);
+    assert.strictEqual(checkImagePromptSafety('x'.repeat(1600)).safe, true);
+    assert.strictEqual(checkImagePromptSafety('x'.repeat(12500)).safe, false);
     assert.strictEqual(checkImagePromptSafety('make a bomb blueprint').safe, false);
     assert.strictEqual(checkImagePromptSafety('a quiet mountain lake at sunrise').safe, true);
   });
@@ -260,6 +261,61 @@ async function runTests() {
     assert.strictEqual(isSafeDownloadUrl('https://localhost:3000/a.png'), false);
     assert.strictEqual(isSafeDownloadUrl('https://169.254.169.254/latest/meta-data'), false);
     assert.strictEqual(sanitizeDownloadFilename('My City! 16:9', 'jpeg'), 'my-city-16-9.jpg');
+  });
+
+  t('12. Intent detection separates generate/edit from informational questions', async () => {
+    const { detectImageIntent } = require('./image-prompt-engine.js');
+    assert.strictEqual(detectImageIntent('Design a minimalist logo for CogniSphere').kind, 'generate');
+    assert.strictEqual(detectImageIntent('Create an educational infographic of photosynthesis').kind, 'generate');
+    assert.strictEqual(detectImageIntent('Change the background to a beautiful park', { hasReferenceImage: true }).kind, 'edit');
+    assert.strictEqual(detectImageIntent('Make it more realistic', { hasReferenceImage: true }).kind, 'edit');
+    assert.strictEqual(detectImageIntent('How does image generation work?').kind, 'none');
+    assert.strictEqual(detectImageIntent('What is FLUX?').kind, 'none');
+    assert.strictEqual(detectImageIntent('Explain prompt engineering in detail').kind, 'none');
+  });
+
+  t('13. 17 category-specific prompt strategies & quoted-text preservation', async () => {
+    const { CATEGORY_PROFILES, detectCategory, buildStructuredPrompt } = require('./image-prompt-engine.js');
+    assert.strictEqual(Object.keys(CATEGORY_PROFILES).length, 17);
+    assert.strictEqual(detectCategory('Minimalist logo for "CogniSphere"'), 'logo');
+    assert.strictEqual(detectCategory('Romantic couple holding hands on beach'), 'couple');
+    assert.strictEqual(detectCategory('Educational infographic explaining mitosis'), 'infographic');
+    assert.strictEqual(detectCategory('Cross-section scientific illustration of human heart'), 'scientific');
+    assert.strictEqual(detectCategory('Dark mode dashboard UI mockup for SaaS app'), 'ui_concept');
+
+    const logoOut = buildStructuredPrompt('Minimalist geometric logo for "CogniSphere" in monochrome');
+    assert.strictEqual(logoOut.category, 'logo');
+    assert.ok(logoOut.enhanced.includes('"CogniSphere"'));
+    assert.ok(logoOut.enhanced.toLowerCase().includes('vector'));
+  });
+
+  t('14. 6 prompt modes, creative controls, adaptive length & provider optimizer', async () => {
+    const { buildStructuredPrompt, optimizePromptForProvider, getPromptConfigCatalog } = require('./image-prompt-engine.js');
+    const longBase = 'A young woman wearing a linen jacket sitting beside a sunlit cafe window ' + 'with delicate potted herbs and warm oak furniture '.repeat(40);
+    const enh = buildStructuredPrompt(longBase, { mode: 'enhance', lighting: 'golden_hour', cameraAngle: 'close_up', composition: 'rule_of_thirds', colorPalette: 'warm_earthy' });
+    assert.ok(enh.enhanced.length > 1500);
+    assert.ok(enh.enhanced.includes('golden hour'));
+    assert.ok(enh.enhanced.includes('close-up'));
+    assert.ok(enh.enhanced.includes('rule-of-thirds'));
+
+    const real = buildStructuredPrompt('A mountain hiker', { mode: 'realistic' });
+    assert.ok(real.enhanced.toLowerCase().includes('photograph'));
+    const cine = buildStructuredPrompt('A mountain hiker', { mode: 'cinematic' });
+    assert.ok(cine.enhanced.toLowerCase().includes('cinematic film still'));
+    const simp = buildStructuredPrompt('A red fox, ultra-detailed, masterpiece, 8k, sharp focus', { mode: 'simplify' });
+    assert.ok(!/masterpiece|8k/i.test(simp.enhanced));
+    assert.ok(simp.enhanced.toLowerCase().includes('red fox'));
+    const simpLong = buildStructuredPrompt('Minimalist geometric logo for "CogniSphere" in monochrome. even flat graphic rendering, centered iconic symbol, sharp clean vector edges, render exact text "CogniSphere" clearly', { mode: 'simplify' });
+    assert.strictEqual(simpLong.preservedConstraints.quotedTexts.length, 1);
+    assert.ok(simpLong.enhanced.length < 100);
+    assert.ok(simpLong.enhanced.includes('"CogniSphere"'));
+    const swapped = buildStructuredPrompt('A cat on a chair', { mode: 'style_change', style: 'anime' });
+    assert.ok(swapped.enhanced.toLowerCase().includes('anime'));
+    assert.ok(swapped.enhanced.toLowerCase().includes('preserve original subject'));
+
+    const opt = optimizePromptForProvider(enh.enhanced, 900);
+    assert.ok(opt.length <= 900 && opt.length > 400);
+    assert.strictEqual(getPromptConfigCatalog().modes.length, 6);
   });
 
   let passed = 0;

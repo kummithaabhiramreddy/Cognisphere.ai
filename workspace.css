@@ -3092,9 +3092,13 @@ body.cogni-chatgpt-app .cogni-ai-chat-body a {
   text-decoration-color: #666666 !important;
 }
 
-body.cogni-chatgpt-app .cogni-ai-chat-body code {
+body.cogni-chatgpt-app .cogni-ai-chat-body code:not(pre code) {
   background: #262626 !important;
   color: #F5F5F5 !important;
+}
+
+body.cogni-chatgpt-app .cogni-ai-chat-body pre code {
+  background: transparent !important;
 }
 
 body.cogni-chatgpt-app .cogni-msg-action-btn,
@@ -4016,7 +4020,7 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
 .cs-writing-card > .cs-doc-toolbar {
   flex: 0 0 auto;
   position: sticky;
-  top: 0;
+  top: -6px;
   z-index: 4;
   display: flex;
   align-items: center;
@@ -4027,6 +4031,7 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
   background: var(--writing-card-bg);
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 17px 17px 0 0;
+  box-shadow: 0 -8px 0 #000000;
 }
 
 .cs-writing-card > .cs-writing-card-body {
@@ -4110,6 +4115,43 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
 .cs-writing-card-body .cogni-copy-card-header {
   padding: 8px 0 !important;
   border-bottom: 1px solid var(--writing-divider) !important;
+}
+
+/* Strip inner "AI Prompt" / "Ready Text" chrome when rendered inside the #303030 Writing Card */
+.cs-writing-card-body .cogni-copy-card.is-prompt,
+.cs-writing-card-body .cogni-copy-card.is-text,
+.cs-writing-card-body .cogni-copy-card.is-structured,
+.cs-writing-card-body [data-copy-type="prompt"],
+.cs-writing-card-body [data-copy-type="text"],
+.cs-writing-card-body [data-copy-type="structured"] {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.cs-writing-card-body .cogni-copy-card.is-prompt > .cogni-copy-card-header,
+.cs-writing-card-body .cogni-copy-card.is-text > .cogni-copy-card-header,
+.cs-writing-card-body .cogni-copy-card.is-structured > .cogni-copy-card-header,
+.cs-writing-card-body [data-copy-type="prompt"] > .cogni-copy-card-header,
+.cs-writing-card-body [data-copy-type="text"] > .cogni-copy-card-header,
+.cs-writing-card-body [data-copy-type="structured"] > .cogni-copy-card-header {
+  display: none !important;
+}
+
+.cs-writing-card-body .cogni-copy-card.is-prompt > .cogni-copy-card-body,
+.cs-writing-card-body .cogni-copy-card.is-text > .cogni-copy-card-body,
+.cs-writing-card-body .cogni-copy-card.is-structured > .cogni-copy-card-body,
+.cs-writing-card-body [data-copy-type="prompt"] > .cogni-copy-card-body,
+.cs-writing-card-body [data-copy-type="text"] > .cogni-copy-card-body,
+.cs-writing-card-body [data-copy-type="structured"] > .cogni-copy-card-body {
+  padding: 0 !important;
+  background: transparent !important;
+  color: #F5F5F5 !important;
+  font-size: 14.8px !important;
+  line-height: 1.72 !important;
 }
 
 .cs-writing-card-body h1,
@@ -4230,6 +4272,589 @@ body.cogni-chatgpt-app .cogni-side-dock {
   color: #E5E5E5 !important;
   text-decoration: underline !important;
   text-decoration-color: #777777 !important;
+}
+
+/* Multi-Content Writing Card Engine — Charts, Mermaid Diagrams & Lightbox */
+.cs-wce-chart-card,
+.cs-wce-mermaid-card {
+  margin: 16px 0;
+  border-radius: 14px;
+  border: 1px solid #3C3C3C;
+  background: #1C1C1C;
+  overflow: hidden;
+}
+
+.cs-wce-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #242424;
+  border-bottom: 1px solid #343434;
+}
+
+.cs-wce-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #F5F5F5;
+}
+
+.cs-wce-type-pill {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #CFCFCF;
+  background: #303030;
+  border: 1px solid #484848;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.cs-wce-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cs-wce-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid #444444;
+  background: #2A2A2A;
+  color: #E5E5E5;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cs-wce-btn:hover {
+  background: #383838;
+  border-color: #666666;
+  color: #FFFFFF;
+}
+
+.cs-wce-chart-body,
+.cs-wce-diagram-body {
+  padding: 16px;
+  overflow-x: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cs-wce-chart-body svg,
+.cs-wce-diagram-body svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.cs-wce-mermaid-src {
+  margin: 0;
+  padding: 12px 14px;
+  border-top: 1px solid #303030;
+  background: #141414;
+  color: #D0D0D0;
+  font-family: 'DM Mono', monospace;
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.cs-wce-note {
+  padding: 12px 14px;
+  font-size: 12.5px;
+  color: #BDBDBD;
+  text-align: center;
+}
+
+.cs-wce-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000070;
+  background: rgba(0, 0, 0, 0.92);
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+  box-sizing: border-box;
+}
+
+.cs-wce-lightbox-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  color: #F5F5F5;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.cs-wce-lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  background: #141414;
+  border: 1px solid #303030;
+  border-radius: 14px;
+  padding: 20px;
+}
+
+/* Top-level stream layout directly on #000000 — standalone rich cards sit OUTSIDE #303030 Writing Cards */
+.cs-wce-stream-layout {
+  width: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 4px 0 0;
+  box-sizing: border-box;
+}
+
+.cs-wce-stream-layout > .cs-writing-card {
+  margin: 0;
+}
+
+.cs-wce-stream-layout > .cs-writing-card.is-continuation {
+  position: relative;
+}
+
+.cs-wce-stream-layout > .cs-writing-card.is-continuation > .cs-doc-toolbar.is-continuation {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: auto;
+  justify-content: flex-end;
+  padding: 0;
+  border-bottom: none;
+  box-shadow: none;
+  background: transparent;
+  z-index: 2;
+}
+
+.cs-wce-stream-layout > .cs-writing-card.is-continuation > .cs-writing-card-body {
+  padding: 18px 46px 18px 24px;
+}
+
+.cs-wce-stream-layout > .cs-writing-card.is-continuation > .cs-writing-card-body h1:first-child,
+.cs-wce-stream-layout > .cs-writing-card.is-continuation > .cs-writing-card-body h2:first-child,
+.cs-wce-stream-layout > .cs-writing-card.is-continuation > .cs-writing-card-body h3:first-child,
+.cs-wce-stream-layout > .cs-writing-card.is-continuation > .cs-writing-card-body .cs-wce-heading-block:first-child > * {
+  margin-top: 0 !important;
+  padding-top: 0 !important;
+  border-top: none !important;
+}
+
+.cs-wce-section-label {
+  width: 100%;
+  padding: 6px 2px 0;
+  margin: 0 0 -6px;
+  background: transparent;
+  border: none;
+  color: #FFFFFF;
+}
+
+.cs-wce-section-label h1,
+.cs-wce-section-label h2,
+.cs-wce-section-label h3,
+.cs-wce-section-label h4,
+.cs-wce-section-label strong,
+.cs-wce-section-label div {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  color: #FFFFFF !important;
+  font-size: 1.02rem !important;
+  font-weight: 600 !important;
+}
+
+/* Standalone rich cards sitting directly on #000000 chat background (strict monochrome) */
+.cs-wce-stream-layout > .cs-wce-code-block > .cogni-code-card {
+  margin: 0 !important;
+  background: #1A1A1A !important;
+  border: 1px solid #353535 !important;
+  border-radius: 14px !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-code-block > .cogni-code-card .cogni-code-card-header {
+  background: #202020 !important;
+  border-bottom: 1px solid #2E2E2E !important;
+  padding: 10px 14px !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-code-block .cogni-code-card-pre span {
+  background: transparent !important;
+}
+
+.cs-wce-stream-layout code:not(pre code) {
+  padding: 1px 4px !important;
+  margin: 0 1px !important;
+  font-size: 0.89em !important;
+  border-radius: 4px !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-output-block > .cogni-code-card {
+  margin: 0 !important;
+  background: #121212 !important;
+  border: 1px solid #303030 !important;
+  border-radius: 14px !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-output-block > .cogni-code-card .cogni-code-card-header {
+  background: #181818 !important;
+  border-bottom: 1px solid #2A2A2A !important;
+  padding: 9px 14px !important;
+}
+
+/* Short prose, headings, lists & quotes sit completely flat directly on #000000 (no gray Writing Card) */
+.cs-wce-plain-section {
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: #D8D8D8;
+  font-size: 14.8px;
+  line-height: 1.72;
+}
+
+.cs-wce-plain-section h1,
+.cs-wce-plain-section h2,
+.cs-wce-plain-section h3,
+.cs-wce-plain-section h4,
+.cs-wce-plain-section strong,
+.cs-wce-plain-section div[style*="font-weight:700"],
+.cs-wce-plain-section .cs-wce-heading-block > * {
+  color: #FFFFFF !important;
+  margin: 4px 0 6px !important;
+  padding: 0 !important;
+  border: none !important;
+}
+
+.cs-wce-plain-section p,
+.cs-wce-plain-section li {
+  color: #D8D8D8 !important;
+}
+
+.cs-wce-plain-section .cs-wce-quote-block > blockquote {
+  background: transparent !important;
+  border-left: 2.5px solid #555555 !important;
+  border-radius: 0 !important;
+  padding: 4px 0 4px 14px !important;
+  color: #CFCFCF !important;
+}
+
+/* Flat block equations / formulas directly on #000000 (no outer card box or header bar) */
+.cs-wce-stream-layout > .cs-wce-formula-flat,
+.cs-wce-stream-layout > .cs-wce-formula-card,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-math-block {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 4px 0 !important;
+  padding: 12px 36px 12px 12px !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.cs-wce-formula-flat-body {
+  width: 100%;
+  padding: 0 !important;
+  overflow-x: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+}
+
+.cs-wce-flat-copy-btn {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #7E7E7E;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.cs-wce-flat-copy-btn:hover {
+  color: #FFFFFF;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Flat tables directly on #000000 (no outer card box, no gray header bar) */
+.cs-wce-stream-layout > .cs-wce-table-block,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card {
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: visible;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block > .cogni-table-card {
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block .cogni-copy-card-header,
+.cs-wce-stream-layout > .cs-wce-table-block > .cs-wce-card-head,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card .cogni-copy-card-header {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid #2A2A2A !important;
+  padding: 4px 0 8px !important;
+}
+
+body.cogni-chatgpt-app .cogni-table-card-header span,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card .cogni-copy-card-title,
+.cs-wce-stream-layout > .cs-wce-table-block .cogni-copy-card-title {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  color: #9A9A9A !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block .cogni-copy-type-badge,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card .cogni-copy-type-badge {
+  background: transparent !important;
+  color: #8A8A8A !important;
+  border: none !important;
+  padding: 0 2px !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block .cogni-copy-card-btn,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card .cogni-copy-card-btn {
+  background: transparent !important;
+  border: none !important;
+  color: #9E9E9E !important;
+  padding: 3px 6px !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block .cogni-copy-card-btn:hover,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card .cogni-copy-card-btn:hover {
+  color: #FFFFFF !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block .cogni-table-scroll,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card .cogni-table-scroll,
+.cs-wce-stream-layout > .cs-wce-table-block > .cs-wce-table-scroll {
+  overflow-x: auto;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block table,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card table {
+  width: 100% !important;
+  border-collapse: collapse !important;
+  margin: 0 !important;
+  background: transparent !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block th,
+.cs-wce-stream-layout > .cs-wce-table-block td,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card th,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card td {
+  padding: 10px 14px 10px 0 !important;
+  border: none !important;
+  border-bottom: 1px solid #262626 !important;
+  background: transparent !important;
+  color: #D8D8D8 !important;
+  text-align: left !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block th,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card th {
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+  border-bottom: 1px solid #383838 !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-table-block tr:last-child td,
+body.cogni-chatgpt-app .cogni-ai-chat-body .cogni-table-card tr:last-child td {
+  border-bottom: none !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-chart-block > .cs-wce-chart-card,
+.cs-wce-stream-layout > .cs-wce-diagram-block > .cs-wce-mermaid-card {
+  margin: 0 !important;
+  background: #1B1B1B !important;
+  border: 1px solid #353535 !important;
+  border-radius: 14px !important;
+}
+
+.cs-wce-stream-layout > .cs-wce-image-block {
+  margin: 0 !important;
+}
+
+/* Keep Expand Modal readable across both Writing prose and standalone rich cards */
+.cs-writing-expand-body .cs-wce-stream-layout {
+  gap: 16px;
+}
+
+.cs-writing-expand-body .cs-wce-stream-layout > .cs-writing-card {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+}
+
+.cs-writing-expand-body .cs-wce-stream-layout > .cs-writing-card > .cs-doc-toolbar {
+  display: none;
+}
+
+.cs-writing-expand-body .cs-wce-stream-layout > .cs-writing-card > .cs-writing-card-body {
+  padding: 0;
+}
+
+/* Independent Typed Block Components inside Writing Window */
+.cs-wce-blocks-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cs-wce-block {
+  width: 100%;
+  box-sizing: border-box;
+  position: relative;
+}
+
+.cs-wce-heading-block > * {
+  margin: 6px 0 0 !important;
+}
+
+.cs-wce-text-block {
+  display: block;
+  line-height: 1.72;
+  color: var(--writing-primary-text);
+}
+
+.cs-wce-text-block > p {
+  margin: 0 0 10px !important;
+}
+
+.cs-wce-text-block > p:last-child {
+  margin-bottom: 0 !important;
+}
+
+.cs-wce-text-block code {
+  display: inline !important;
+}
+
+.cs-wce-formula-body > .cogni-math-block,
+.cs-wce-formula-body > div {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.cs-wce-list-block > ul,
+.cs-wce-list-block > ol {
+  margin: 0 !important;
+  padding-left: 22px !important;
+}
+
+.cs-wce-quote-block > blockquote {
+  margin: 0 !important;
+  padding: 12px 16px !important;
+  border-left: 3px solid #777777 !important;
+  background: #262626 !important;
+  border-radius: 0 10px 10px 0 !important;
+  color: #E2E2E2 !important;
+}
+
+.cs-wce-code-block > .cogni-code-card,
+.cs-wce-output-block > .cogni-code-card,
+.cs-wce-table-block > .cogni-table-card,
+.cs-wce-chart-block > .cs-wce-chart-card,
+.cs-wce-diagram-block > .cs-wce-mermaid-card {
+  margin: 0 !important;
+}
+
+.cs-wce-output-block > .cogni-code-card {
+  background: #121212 !important;
+  border-color: #363636 !important;
+}
+
+.cs-wce-formula-card {
+  border-radius: 12px;
+  border: 1px solid #404040;
+  background: #232323;
+  overflow: hidden;
+}
+
+.cs-wce-formula-body {
+  padding: 14px 18px;
+  overflow-x: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+}
+
+.cs-wce-table-block {
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.cs-wce-table-scroll {
+  overflow-x: auto;
+  background: #242424;
+  border: 1px solid #3C3C3C;
+  border-top: none;
+  border-radius: 0 0 12px 12px;
+}
+
+.cs-wce-image-block img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+  display: block;
+}
+
+.cs-wce-lightbox-stage svg {
+  max-width: 100%;
+  max-height: 100%;
+  height: auto;
 }
 
 body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card .cogni-micro-sources,

@@ -17,6 +17,7 @@
  */
 
 const CogniCore = require('./cogni-core.js');
+const { parseTextToTypedBlocks } = require('./block-parser.js');
 const { createProviderRouter, parseRateLimitHeaders } = require('./provider-router.js');
 const catalog = require('./provider-catalog.js');
 
@@ -508,7 +509,7 @@ const adapterList = [
           },
           body: JSON.stringify({
             model,
-            max_tokens: 2048,
+            max_tokens: 8192,
             system: system + IDENTITY_GUARD,
             messages: mapped,
           }),
@@ -773,7 +774,7 @@ module.exports = async (req, res) => {
   });
   const clean = messages.map((m) => ({
     role: m.role === 'assistant' ? 'assistant' : 'user',
-    content: CogniCore.redactSecrets(String(m.content || '').slice(0, 4000)).text,
+    content: CogniCore.redactSecrets(String(m.content || '').slice(0, 12000)).text,
   }));
 
   const lastUserContent = clean[clean.length - 1]?.content || '';
@@ -795,11 +796,11 @@ module.exports = async (req, res) => {
 
   const enrichedSystem = [
     CogniCore.buildSystemPrompt({ analysis, universalDomain, query: lastUserContent }),
-    system ? CogniCore.redactSecrets(String(system).slice(0, 2200)).text : '',
+    system ? CogniCore.redactSecrets(String(system).slice(0, 3200)).text : '',
   ]
     .filter(Boolean)
     .join('\n\n')
-    .slice(0, 3800);
+    .slice(0, 6000);
 
   const wantsSse = Boolean((req.body && req.body.stream === true) || /text\/event-stream/i.test(String(req.headers['accept'] || '')));
   const reqCtrl = new AbortController();
@@ -899,6 +900,7 @@ module.exports = async (req, res) => {
       lifecycle.setStage('generating', 'completed', 'Answer generated');
       lifecycle.complete('Response ready');
     }
+    const typedBlocks = parseTextToTypedBlocks(result.text);
     if (wantsSse) {
       if (!result.emittedDuringStream) {
         writeSse({ requestId: result.requestId, type: 'token', provider: result.provider, text: result.text, timestamp: new Date().toISOString() });
@@ -907,6 +909,7 @@ module.exports = async (req, res) => {
         requestId: result.requestId,
         type: 'final',
         text: result.text,
+        blocks: typedBlocks,
         provider: result.provider,
         model: result.model,
         usage: result.usage,
@@ -918,6 +921,7 @@ module.exports = async (req, res) => {
     }
     return res.status(200).json({
       text: result.text,
+      blocks: typedBlocks,
       requestId: result.requestId,
       provider: result.provider,
       model: result.model,

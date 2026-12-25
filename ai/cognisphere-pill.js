@@ -10263,9 +10263,11 @@
           out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => pushTok(tex, true));
           // Inline LaTeX: \(...\)
           out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, tex) => pushTok(tex, false));
-          // Safe single-dollar inline math (ignore currency like $100 or $5.50)
-          out = out.replace(/(?<!\\)\$(?!\s*\d+(?:[.,]\d+)?(?:\s|$))([^$\n]{1,140}?)(?<!\\)\$/g, (full, inner) => {
-            if (/^\d+(?:[.,]\d+)?$/.test(inner.trim())) return full;
+          // Safe single-dollar inline math: never cross table '|' pipes, allow formulas starting with digits, ignore currency
+          out = out.replace(/(?<!\\)\$(?!\s)([^$\n|]{1,140}?)(?<!\s)(?<!\\)\$(?!\d)/g, (full, inner) => {
+            const t = inner.trim();
+            if (/^\d+(?:[.,]\d+)?$/.test(t)) return full;
+            if (/^\d+(?:[.,]\d+)?\s+[a-zA-Z]/.test(t) && !/[=+\-*/^_\\<>]/.test(t)) return full;
             return pushTok(inner, false);
           });
           return { text: out, mathBlocks };
@@ -11342,16 +11344,16 @@
             conversationHistory.slice(-4).forEach(t => {
               if (t.user) {
                 const u = core ? core.redactSecrets(String(t.user)).text : String(t.user);
-                msgs.push({ role: 'user', content: u.slice(0, 1500) });
+                msgs.push({ role: 'user', content: u.slice(0, 6000) });
               }
               if (t.bot || t.botPlain) {
                 const rawClean = t.botPlain || cleanTurnText(t.bot);
-                const clean = (core ? core.redactSecrets(rawClean).text : rawClean).slice(0, 1500);
+                const clean = (core ? core.redactSecrets(rawClean).text : rawClean).slice(0, 10000);
                 if (clean) msgs.push({ role: 'assistant', content: clean });
               }
             });
             const safeQ = core ? core.redactSecrets(String(query)).text : String(query);
-            msgs.push({ role: 'user', content: safeQ.slice(0, 1800) });
+            msgs.push({ role: 'user', content: safeQ.slice(0, 8000) });
 
             const rawAttachList = (attachedFiles || []).slice(0, 20);
             const shrinkImg = (dataUrl, maxDim, quality) => new Promise((resolve) => {
@@ -11406,7 +11408,7 @@
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
               body: JSON.stringify({
-                system: systemContext.slice(0, 3800),
+                system: systemContext.slice(0, 5800),
                 messages: msgs.slice(-12),
                 attachments,
                 stream: true,
