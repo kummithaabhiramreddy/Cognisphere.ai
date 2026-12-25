@@ -46,6 +46,78 @@ function scrubSecrets(text) {
   return out;
 }
 
+function getImageDimensionsFromBuffer(buf) {
+  if (!buf || !Buffer.isBuffer(buf) || buf.length < 16) {
+    return { format: 'unknown', mimeType: 'image/png', width: 0, height: 0, byteSize: buf ? buf.length : 0 };
+  }
+  // PNG IHDR
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47 && buf.length >= 24) {
+    return { format: 'png', mimeType: 'image/png', width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), byteSize: buf.length };
+  }
+  // JPEG SOF0 / SOF1 / SOF2
+  if (buf[0] === 0xFF && buf[1] === 0xD8) {
+    let off = 2;
+    while (off + 9 < buf.length) {
+      if (buf[off] !== 0xFF) break;
+      const marker = buf[off + 1];
+      if (marker === 0xC0 || marker === 0xC1 || marker === 0xC2) {
+        return { format: 'jpeg', mimeType: 'image/jpeg', width: buf.readUInt16BE(off + 7), height: buf.readUInt16BE(off + 5), byteSize: buf.length };
+      }
+      if (marker === 0xD8 || marker === 0xD9) { off += 2; continue; }
+      const segLen = buf.readUInt16BE(off + 2);
+      if (segLen < 2) break;
+      off += 2 + segLen;
+    }
+    return { format: 'jpeg', mimeType: 'image/jpeg', width: 0, height: 0, byteSize: buf.length };
+  }
+  // WebP RIFF
+  if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP' && buf.length >= 30) {
+    const chunk = buf.slice(12, 16).toString('ascii');
+    if (chunk === 'VP8X') {
+      const w = 1 + buf.readUIntLE(24, 3);
+      const h = 1 + buf.readUIntLE(27, 3);
+      return { format: 'webp', mimeType: 'image/webp', width: w, height: h, byteSize: buf.length };
+    }
+    if (chunk === 'VP8L') {
+      const b0 = buf[21], b1 = buf[22], b2 = buf[23], b3 = buf[24];
+      const w = 1 + (((b1 & 0x3F) << 8) | b0);
+      const h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6));
+      return { format: 'webp', mimeType: 'image/webp', width: w, height: h, byteSize: buf.length };
+    }
+    if (chunk === 'VP8 ') {
+      return { format: 'webp', mimeType: 'image/webp', width: buf.readUInt16LE(26) & 0x3FFF, height: buf.readUInt16LE(28) & 0x3FFF, byteSize: buf.length };
+    }
+    return { format: 'webp', mimeType: 'image/webp', width: 0, height: 0, byteSize: buf.length };
+  }
+  return { format: 'unknown', mimeType: 'image/png', width: 0, height: 0, byteSize: buf.length };
+}
+
+function isSafeDownloadUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host === '::1') return false;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeDownloadFilename(name, ext = 'png') {
+  const clean = String(name || 'cognisphere-image')
+    .replace(/\.[a-z0-9]{2,5}$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64) || 'cognisphere-image';
+  const cleanExt = ['png', 'jpg', 'jpeg', 'webp'].includes(String(ext || '').toLowerCase())
+    ? String(ext).toLowerCase().replace('jpeg', 'jpg')
+    : 'png';
+  return `${clean}.${cleanExt}`;
+}
+
 /* ==========================================================================
    STYLE PRESETS, ASPECT RATIOS & PROMPT INTELLIGENCE
    ========================================================================== */
@@ -229,7 +301,7 @@ function classifyHttpError(status, msg = '') {
   if (status === 401 || status === 403 || /invalid.*key|unauthorized|authentication/.test(lower)) {
     return { kind: 'auth_required', retryable: false, cooldownMs: 10 * 60 * 1000 };
   }
-  if (status === 402 || /quota|insufficient|billing|neuron.*exhaust|limit.*exceed/.test(lower)) {
+  if (status === 402 || /quota|insufficient|billing|neuron.*exhaust|limit.*exceed|requires\s+[\d.]+\s+kudos|need.*kudos/.test(lower)) {
     return { kind: 'quota_exhausted', retryable: true, cooldownMs: 15 * 60 * 1000 };
   }
   if (status === 429 || /rate limit|too many requests/.test(lower)) {
@@ -293,91 +365,122 @@ function createImageEngine(deps = {}) {
       requiresApiKey: true,
       envKeys: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'],
       quotaNote: '10,000 free Neurons/day (resets 00:00 UTC, no credit card, hard stop)',
-      licenseNote: 'FLUX.1 schnell: Apache-2.0 (verify model card before commercial use)',
+      licenseNote: 'FLUX.2 [klein] 4B: unified free generation & reference editing (verify model card)',
       capabilities: {
         txt2img: true,
-        img2img: false,
+        img2img: true,
         inpainting: false,
-        maxImagesPerReq: 1,
+        maxImagesPerReq: 4,
         aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'],
       },
-      model: () => process.env.CLOUDFLARE_IMAGE_MODEL || '@cf/black-forest-labs/flux-1-schnell',
+      model: () => process.env.CLOUDFLARE_IMAGE_MODEL || '@cf/black-forest-labs/flux-2-klein-4b',
       isConfigured: () => Boolean(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN),
       async generate(req, signal) {
         const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
         const token = process.env.CLOUDFLARE_API_TOKEN;
-        const model = this.model();
+        const configuredModel = this.model();
+        const ar = ASPECT_RATIOS[req.aspectRatio] || ASPECT_RATIOS['1:1'];
+        // FLUX.1 schnell ignores width/height and does not support input_image_0 editing.
+        // Auto-upgrade to FLUX.2 [klein] 4B whenever non-1:1 ratio or reference editing is requested.
+        const needsFlux2 = req.aspectRatio !== '1:1' || Boolean(req.sourceImageBase64);
+        const model = (configuredModel.includes('flux-1-schnell') && needsFlux2)
+          ? '@cf/black-forest-labs/flux-2-klein-4b'
+          : configuredModel;
         const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
         const qProfile = QUALITY_PROFILES[req.quality] || QUALITY_PROFILES.balanced;
-        const body = { prompt: req.prompt };
-        if (model.includes('flux-1-schnell')) {
-          body.steps = Math.min(8, Math.max(1, qProfile.cfSteps));
-        } else {
-          const ar = ASPECT_RATIOS[req.aspectRatio] || ASPECT_RATIOS['1:1'];
-          body.width = ar.width;
-          body.height = ar.height;
-          body.num_steps = Math.min(20, qProfile.cfSteps * 2 + 4);
-          if (req.negativePrompt) body.negative_prompt = req.negativePrompt;
-        }
-        if (Number.isFinite(req.seed)) body.seed = Math.max(0, Math.floor(req.seed));
+        const count = Math.min(4, Math.max(1, Number(req.count) || 1));
 
-        const res = await fetchFn(url, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-          signal,
-        });
+        const runSingle = async (idx) => {
+          const seedVal = Number.isFinite(req.seed) ? Math.max(0, Math.floor(req.seed) + idx) : null;
+          let fetchOpts;
+          if (model.includes('flux-2')) {
+            const fd = new FormData();
+            fd.append('prompt', req.prompt);
+            fd.append('width', String(ar.width));
+            fd.append('height', String(ar.height));
+            if (seedVal !== null) fd.append('seed', String(seedVal));
+            if (req.sourceImageBase64) {
+              const refBuf = Buffer.from(req.sourceImageBase64, 'base64');
+              const refDims = getImageDimensionsFromBuffer(refBuf);
+              fd.append('input_image_0', new Blob([refBuf], { type: refDims.mimeType || 'image/png' }), `ref.${refDims.format === 'jpeg' ? 'jpg' : 'png'}`);
+            }
+            fetchOpts = {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` },
+              body: fd,
+              signal,
+            };
+          } else {
+            const body = { prompt: req.prompt };
+            if (model.includes('flux-1-schnell')) {
+              body.steps = Math.min(8, Math.max(1, qProfile.cfSteps));
+            } else {
+              body.width = ar.width;
+              body.height = ar.height;
+              body.num_steps = Math.min(20, qProfile.cfSteps * 2 + 4);
+              if (req.negativePrompt) body.negative_prompt = req.negativePrompt;
+            }
+            if (seedVal !== null) body.seed = seedVal;
+            fetchOpts = {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+              signal,
+            };
+          }
 
-        const ct = String((res.headers && res.headers.get && res.headers.get('content-type')) || '');
-        if (!res.ok) {
-          const errText = await res.text().catch(() => '');
-          const err = new Error(scrubSecrets(errText || `HTTP ${res.status}`));
-          err.status = res.status;
-          throw err;
-        }
-
-        if (ct.includes('application/json')) {
-          const json = await res.json();
-          const b64 = json && json.result && json.result.image;
-          if (!b64) {
-            const msg = (json && json.errors && json.errors[0] && json.errors[0].message) || 'Cloudflare returned no image data.';
-            const err = new Error(scrubSecrets(msg));
-            err.status = 502;
+          const res = await fetchFn(url, fetchOpts);
+          const ct = String((res.headers && res.headers.get && res.headers.get('content-type')) || '');
+          if (!res.ok) {
+            const errText = await res.text().catch(() => '');
+            const err = new Error(scrubSecrets(errText || `HTTP ${res.status}`));
+            err.status = res.status;
             throw err;
           }
+
+          let buf;
+          if (ct.includes('application/json')) {
+            const json = await res.json();
+            const b64 = json && json.result && json.result.image;
+            if (!b64) {
+              const msg = (json && json.errors && json.errors[0] && json.errors[0].message) || 'Cloudflare returned no image data.';
+              const err = new Error(scrubSecrets(msg));
+              err.status = 502;
+              throw err;
+            }
+            buf = Buffer.from(b64, 'base64');
+          } else {
+            buf = Buffer.from(await res.arrayBuffer());
+          }
+          const dims = getImageDimensionsFromBuffer(buf);
+          const mime = dims.format !== 'unknown'
+            ? dims.mimeType
+            : (ct.startsWith('image/') ? ct.split(';')[0] : 'image/jpeg');
           return {
-            status: 'done',
-            provider: this.id,
-            providerLabel: this.label,
-            model,
-            images: [{
-              url: `data:image/jpeg;base64,${b64}`,
-              mimeType: 'image/jpeg',
-              seed: body.seed ?? null,
-              width: (ASPECT_RATIOS[req.aspectRatio] || ASPECT_RATIOS['1:1']).width,
-              height: (ASPECT_RATIOS[req.aspectRatio] || ASPECT_RATIOS['1:1']).height,
-            }],
+            url: `data:${mime};base64,${buf.toString('base64')}`,
+            mimeType: mime,
+            format: dims.format !== 'unknown' ? dims.format : (mime.split('/')[1] || 'jpeg'),
+            byteSize: buf.length,
+            seed: seedVal,
+            width: dims.width || ar.width,
+            height: dims.height || ar.height,
+            requestedAspectRatio: req.aspectRatio,
           };
+        };
+
+        const settled = await Promise.allSettled(Array.from({ length: count }, (_, i) => runSingle(i)));
+        const images = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+        if (!images.length) {
+          const firstErr = settled.find((s) => s.status === 'rejected');
+          throw (firstErr && firstErr.reason) || new Error('Cloudflare returned no images.');
         }
 
-        const arrBuf = await res.arrayBuffer();
-        const b64 = Buffer.from(arrBuf).toString('base64');
-        const mime = ct.startsWith('image/') ? ct.split(';')[0] : 'image/png';
         return {
           status: 'done',
           provider: this.id,
           providerLabel: this.label,
           model,
-          images: [{
-            url: `data:${mime};base64,${b64}`,
-            mimeType: mime,
-            seed: body.seed ?? null,
-            width: (ASPECT_RATIOS[req.aspectRatio] || ASPECT_RATIOS['1:1']).width,
-            height: (ASPECT_RATIOS[req.aspectRatio] || ASPECT_RATIOS['1:1']).height,
-          }],
+          images,
         };
       },
     },
@@ -480,8 +583,8 @@ function createImageEngine(deps = {}) {
         const ar = ASPECT_RATIOS[req.aspectRatio] || ASPECT_RATIOS['1:1'];
         const qProfile = QUALITY_PROFILES[req.quality] || QUALITY_PROFILES.balanced;
         const n = Math.min(2, Math.max(1, Number(req.count) || 1));
-        const width = isAnon ? ar.hordeW : Math.min(1024, ar.width);
-        const height = isAnon ? ar.hordeH : Math.min(1024, ar.height);
+        const width = Math.min(576, ar.hordeW);
+        const height = Math.min(576, ar.hordeH);
 
         const promptText = req.negativePrompt
           ? `${req.prompt} ### ${req.negativePrompt}`
@@ -491,7 +594,7 @@ function createImageEngine(deps = {}) {
           prompt: promptText,
           params: {
             sampler_name: 'k_euler_a',
-            steps: isAnon ? Math.min(25, qProfile.hordeSteps) : qProfile.hordeSteps,
+            steps: Math.min(20, qProfile.hordeSteps),
             cfg_scale: 7,
             width,
             height,
@@ -942,6 +1045,38 @@ async function handler(req, res) {
       const out = await defaultEngine.pollJob(req.query.provider, req.query.jobId);
       return res.status(out.ok ? 200 : (out.statusCode || 400)).json(out);
     }
+    if (action === 'download') {
+      const rawUrl = String((req.query && req.query.url) || '').trim();
+      if (!isSafeDownloadUrl(rawUrl)) {
+        return res.status(400).json({ ok: false, error: 'Invalid or disallowed image URL.' });
+      }
+      try {
+        const upRes = await fetch(rawUrl, { method: 'GET' });
+        if (!upRes.ok) {
+          return res.status(502).json({ ok: false, error: `Could not fetch image (HTTP ${upRes.status}).` });
+        }
+        const ct = String((upRes.headers && upRes.headers.get('content-type')) || '').split(';')[0].trim().toLowerCase();
+        if (!/^image\/(png|jpeg|jpg|webp|gif)$/.test(ct)) {
+          return res.status(415).json({ ok: false, error: 'URL did not return a valid image file.' });
+        }
+        const buf = Buffer.from(await upRes.arrayBuffer());
+        if (!buf.length || buf.length > 15 * 1024 * 1024) {
+          return res.status(413).json({ ok: false, error: 'Image size is invalid or exceeds 15 MB.' });
+        }
+        const dims = getImageDimensionsFromBuffer(buf);
+        const ext = dims.format !== 'unknown' ? dims.format : (ct.split('/')[1] || 'png');
+        const fname = sanitizeDownloadFilename(req.query.filename || 'cognisphere-image', ext);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', dims.format !== 'unknown' ? dims.mimeType : ct);
+        res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(buf);
+        return;
+      } catch (err) {
+        return res.status(502).json({ ok: false, error: 'Failed to download provider-hosted image.' });
+      }
+    }
     return res.status(200).json(defaultEngine.getSnapshot());
   }
 
@@ -1011,3 +1146,6 @@ module.exports.checkImagePromptSafety = checkImagePromptSafety;
 module.exports.classifyEditOperation = classifyEditOperation;
 module.exports.EXHAUSTED_MESSAGE = EXHAUSTED_MESSAGE;
 module.exports.scrubSecrets = scrubSecrets;
+module.exports.getImageDimensionsFromBuffer = getImageDimensionsFromBuffer;
+module.exports.isSafeDownloadUrl = isSafeDownloadUrl;
+module.exports.sanitizeDownloadFilename = sanitizeDownloadFilename;

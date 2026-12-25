@@ -1,53 +1,154 @@
 /* ==========================================================================
-   CogniSphere AI — Complete Free-Only Image Studio (Client Module)
-   Zero paid APIs · Zero hardcoded keys · Zero fake progress percentages
-   Supports: Cloudflare Workers AI, NVIDIA NIM, AI Horde (free anon + img2img),
-   optional local SD server, and opt-in Puter.js (user-pays free allowance).
+   CogniSphere AI — Free-Only Image Studio
+   Minimal image-first gallery · Dedicated Fullscreen Workspace · True Aspects
+   IndexedDB full-res storage · Verified Download (direct + SSRF-safe proxy)
+   Real Edit Before/After · Reference Variations · Non-destructive Regenerate
    ========================================================================== */
 
 (function () {
   'use strict';
 
-  const HISTORY_KEY = 'csImageStudioHistoryV1';
-  const MAX_HISTORY = 24;
+  const IDB_NAME = 'cognisphereImageStudioDB';
+  const IDB_VERSION = 1;
+  const IDB_STORE = 'images';
+  const MAX_HISTORY = 48;
   const EXHAUSTED_MSG = 'Free image-generation capacity is temporarily unavailable. Please try again later.';
 
+  let idbPromise = null;
   let metaCache = null;
   let activeAbort = null;
   let activePollTimer = null;
-  let activeJob = null; // { provider, jobId }
+  let activeJob = null;
   let referenceImage = null; // { dataUrl, name, mimeType }
-  let activeResults = [];
-  let lastGeneratedContext = null; // { prompt, enhancedPrompt, style, aspectRatio, quality, url, provider }
-  let historyItems = loadHistory();
+  let galleryItems = []; // Current session results (newest first)
+  let historyItems = []; // Persisted full-res items from IndexedDB
+  let lastGeneratedContext = null;
   let puterLoaded = false;
 
-  function loadHistory() {
-    try {
-      const raw = localStorage.getItem(HISTORY_KEY);
-      const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? arr.slice(0, MAX_HISTORY) : [];
-    } catch {
-      return [];
-    }
-  }
+  // Fullscreen Workspace state
+  const ws = {
+    open: false,
+    sourceList: [],
+    index: 0,
+    tab: 'details', // details | edit | variations
+    zoom: 1,
+    fitMode: true,
+    editPreviewUrl: '',
+    editMeta: null,
+    editBusy: false,
+    comparePct: 50,
+    variationItems: [],
+    variationBusy: false,
+    statusMsg: '',
+    statusError: false,
+    retryDownload: false,
+  };
 
-  function saveHistory() {
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(historyItems.slice(0, MAX_HISTORY)));
-    } catch {
-      // Storage quota safeguard: trim older items and keep metadata
+  /* ========================================================================
+     INDEXEDDB FULL-RESOLUTION STORAGE
+     ======================================================================== */
+  function openDB() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve) => {
+      if (!window.indexedDB) { resolve(null); return; }
       try {
-        historyItems = historyItems.slice(0, 8);
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(historyItems));
-      } catch { /* ignore */ }
-    }
+        const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            const store = db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+            store.createIndex('createdAt', 'createdAt', { unique: false });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    return idbPromise;
   }
 
+  async function dbGetAll() {
+    const db = await openDB();
+    if (!db) return [];
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).getAll();
+        req.onsuccess = () => {
+          const rows = Array.isArray(req.result) ? req.result : [];
+          rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          resolve(rows.slice(0, MAX_HISTORY));
+        };
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+  }
+
+  async function dbPut(record) {
+    const db = await openDB();
+    if (!db || !record || !record.id) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(record);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  async function dbDelete(id) {
+    const db = await openDB();
+    if (!db || !id) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(id);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  async function dbClear() {
+    const db = await openDB();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).clear();
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  async function hydrateHistory() {
+    historyItems = await dbGetAll();
+    renderHistory();
+  }
+
+  /* ========================================================================
+     HELPERS
+     ======================================================================== */
   function esc(str) {
-    return String(str || '').replace(/[&<>"']/g, (c) => ({
+    return String(str ?? '').replace(/[&<>"']/g, (c) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[c]));
+  }
+
+  function makeId(prefix = 'img') {
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
   function notify(msg) {
@@ -65,6 +166,104 @@
     console.log('[ImageStudio]', msg);
   }
 
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (!n) return 'Unknown';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function inferFormat(item) {
+    if (item.format) return String(item.format).toUpperCase().replace('JPEG', 'JPG');
+    const url = String(item.url || '');
+    const m = url.match(/^data:image\/([a-z0-9+]+);/i);
+    if (m) return m[1].toUpperCase().replace('JPEG', 'JPG');
+    const ext = url.split(/[?#]/)[0].match(/\.(png|jpe?g|webp)$/i);
+    return ext ? ext[1].toUpperCase().replace('JPEG', 'JPG') : 'IMG';
+  }
+
+  function buildFilename(item) {
+    const slug = String(item.prompt || 'cognisphere-image')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'cognisphere-image';
+    const ext = inferFormat(item).toLowerCase().replace('jpeg', 'jpg');
+    const safeExt = ['png', 'jpg', 'webp'].includes(ext) ? ext : 'png';
+    return `${slug}-${item.width || 0}x${item.height || 0}.${safeExt}`;
+  }
+
+  function shortProviderBadge(item) {
+    if (item.model && item.model.includes('flux-2-klein-4b')) return 'FLUX.2 klein';
+    if (item.model && item.model.includes('flux-1-schnell')) return 'FLUX.1 schnell';
+    if (item.provider === 'aihorde') return 'AI Horde';
+    if (item.provider === 'puter') return 'Puter.js';
+    if (item.provider === 'local') return 'Local SD';
+    return item.providerLabel || item.provider || 'Free AI';
+  }
+
+  function measureImageBlobMeta(url) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      img.onerror = () => resolve({ width: 0, height: 0 });
+      img.src = url;
+    });
+  }
+
+  /* ========================================================================
+     RELIABLE DOWNLOAD (Original Resolution + Format + SSRF-Safe Backend Proxy)
+     ======================================================================== */
+  async function downloadVerifiedImage(item) {
+    if (!item || !item.url) {
+      return { ok: false, error: 'Image source is missing.' };
+    }
+    const filename = buildFilename(item);
+    try {
+      let blob = null;
+      if (item.url.startsWith('data:')) {
+        const res = await fetch(item.url);
+        blob = await res.blob();
+      } else {
+        // Try direct fetch first; fall back to secure backend download proxy for CORS-blocked provider URLs
+        try {
+          const direct = await fetch(item.url);
+          if (!direct.ok) throw new Error('HTTP ' + direct.status);
+          const candidate = await direct.blob();
+          if (candidate.size > 0 && /^image\//i.test(candidate.type)) blob = candidate;
+        } catch {
+          const proxyUrl = `/api/image?action=download&url=${encodeURIComponent(item.url)}&filename=${encodeURIComponent(filename)}`;
+          const proxied = await fetch(proxyUrl);
+          if (!proxied.ok) {
+            const errJson = await proxied.json().catch(() => ({}));
+            throw new Error(errJson.error || `Download proxy HTTP ${proxied.status}`);
+          }
+          blob = await proxied.blob();
+        }
+      }
+      if (!blob || blob.size === 0) {
+        return { ok: false, error: 'Downloaded file was empty.' };
+      }
+      const realExt = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace('+xml', '');
+      const finalName = filename.replace(/\.[a-z0-9]+$/i, `.${['png', 'jpg', 'webp'].includes(realExt) ? realExt : 'png'}`);
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = finalName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { a.remove(); URL.revokeObjectURL(objUrl); }, 2500);
+      return { ok: true, filename: finalName, byteSize: blob.size, mimeType: blob.type };
+    } catch (err) {
+      return { ok: false, error: err.message || 'Download failed. Please retry.' };
+    }
+  }
+
+  /* ========================================================================
+     PROVIDER FETCH
+     ======================================================================== */
   async function fetchProviders() {
     try {
       const r = await fetch('/api/image?action=providers', { headers: { Accept: 'application/json' } });
@@ -72,7 +271,7 @@
       metaCache = await r.json();
       renderProviderStrip();
       populateSelectOptions();
-    } catch (e) {
+    } catch {
       metaCache = null;
     }
   }
@@ -89,7 +288,6 @@
       return `<span class="cis-prov-chip" title="${esc(p.quotaNote || '')} · ${esc(p.licenseNote || '')}">` +
         `<span class="cis-prov-dot ${dotCls}"></span>` +
         `<strong>${esc(p.label)}</strong> · ${esc(statusTxt)}` +
-        (p.dailyRequests ? ` (${p.dailyRequests} today)` : '') +
         `</span>`;
     }).join('');
   }
@@ -107,6 +305,9 @@
     if (Array.from(pSel.options).some((o) => o.value === prev)) pSel.value = prev;
   }
 
+  /* ========================================================================
+     STUDIO DOM (Configuration panel preserved + Minimal Gallery + Fullscreen WS)
+     ======================================================================== */
   function ensureStudioDom() {
     if (document.getElementById('cisBackdrop')) return;
     const bd = document.createElement('div');
@@ -123,7 +324,7 @@
             <span class="cis-free-pill">Free-Only · $0 Paid Fallback</span>
           </div>
           <div class="cis-header-actions">
-            <button type="button" class="cis-btn xs" id="cisRefreshProvidersBtn" title="Refresh free provider status">Refresh Status</button>
+            <button type="button" class="cis-btn xs" id="cisRefreshProvidersBtn">Refresh Status</button>
             <button type="button" class="cis-icon-btn" id="cisCloseBtn" aria-label="Close Image Studio">×</button>
           </div>
         </div>
@@ -168,8 +369,8 @@
                   <option value="1:1">1:1 Square</option>
                   <option value="16:9">16:9 Landscape</option>
                   <option value="9:16">9:16 Portrait</option>
-                  <option value="4:3">4:3 Classic</option>
-                  <option value="3:4">3:4 Vertical</option>
+                  <option value="4:3">4:3 Landscape</option>
+                  <option value="3:4">3:4 Portrait</option>
                 </select>
               </div>
             </div>
@@ -236,48 +437,55 @@
 
             <button type="button" class="cis-btn primary" id="cisGenerateBtn">Generate Image</button>
             <div class="cis-note">
-              <strong>Strict Zero-Cost Policy:</strong> Paid APIs are never enabled. Cloudflare gives 10,000 free Neurons/day (resets 00:00 UTC). AI Horde works free anonymously without any key (queue times vary). Exact masked object removal is not guaranteed on free community img2img workers.
+              <strong>Free-Only Policy:</strong> Cloudflare FLUX.2 [klein] 4B supports exact aspect ratios &amp; reference edits within 10,000 free Neurons/day (resets 00:00 UTC). AI Horde provides free fallback &amp; img2img. Click any generated image to open the full workspace.
             </div>
           </aside>
 
           <main class="cis-stage">
             <div class="cis-provider-strip" id="cisProviderStrip"></div>
             <div id="cisGenCardHost"></div>
-
-            <div class="cis-conv-row" id="cisFollowupRow" style="display:none;">
-              <input id="cisFollowupInput" class="cis-input" type="text" placeholder="Follow-up edit (e.g. Make it more realistic, change the background to snow...)" />
-              <button type="button" class="cis-btn" id="cisFollowupBtn">Apply Edit</button>
-            </div>
-
             <div id="cisResultsHost"></div>
-
             <div class="cis-section-title" id="cisHistoryTitle" style="display:none;">
-              <span>Recent Free Generations</span>
-              <button type="button" class="cis-btn xs" id="cisClearHistoryBtn">Clear</button>
+              <span>Saved Gallery</span>
+              <button type="button" class="cis-btn xs" id="cisClearHistoryBtn">Clear All</button>
             </div>
-            <div class="cis-results-grid" id="cisHistoryGrid"></div>
+            <div class="cis-gallery-grid" id="cisHistoryGrid"></div>
           </main>
         </div>
       </div>
     `;
     document.body.appendChild(bd);
 
-    // Fullscreen overlay
-    const fs = document.createElement('div');
-    fs.id = 'cisFsOverlay';
-    fs.className = 'cis-fs-overlay';
-    fs.innerHTML = `
-      <img id="cisFsImg" alt="Generated image fullscreen preview" />
-      <div class="cis-fs-bar">
-        <button type="button" class="cis-btn" id="cisFsDownloadBtn">Download</button>
-        <button type="button" class="cis-btn" id="cisFsCloseBtn">Close</button>
+    // Dedicated Fullscreen Image Workspace
+    const wsEl = document.createElement('div');
+    wsEl.id = 'cisWsOverlay';
+    wsEl.className = 'cis-ws-overlay';
+    wsEl.setAttribute('role', 'dialog');
+    wsEl.setAttribute('aria-modal', 'true');
+    wsEl.setAttribute('aria-label', 'Fullscreen Image Workspace');
+    wsEl.innerHTML = `
+      <div class="cis-ws-topbar">
+        <div class="cis-ws-top-left">
+          <button type="button" class="cis-btn xs" id="cisWsBackBtn">← Gallery</button>
+          <span class="cis-ws-dims" id="cisWsDims"></span>
+        </div>
+        <div class="cis-ws-top-right">
+          <button type="button" class="cis-btn xs" id="cisWsZoomOutBtn" title="Zoom out">−</button>
+          <button type="button" class="cis-btn xs" id="cisWsZoomFitBtn" title="Fit to screen">Fit</button>
+          <button type="button" class="cis-btn xs" id="cisWsZoomInBtn" title="Zoom in">+</button>
+          <button type="button" class="cis-icon-btn" id="cisWsCloseBtn" aria-label="Close workspace">×</button>
+        </div>
+      </div>
+      <div class="cis-ws-main">
+        <div class="cis-ws-canvas" id="cisWsCanvas"></div>
+        <aside class="cis-ws-panel" id="cisWsPanel"></aside>
       </div>
     `;
-    document.body.appendChild(fs);
+    document.body.appendChild(wsEl);
 
     bindStudioEvents();
     renderResults();
-    renderHistory();
+    hydrateHistory();
   }
 
   function bindStudioEvents() {
@@ -295,54 +503,668 @@
       document.getElementById('cisEnhancedWrap').style.display = 'none';
     });
     document.getElementById('cisGenerateBtn').addEventListener('click', () => runGenerate());
-    document.getElementById('cisFollowupBtn').addEventListener('click', runFollowupEdit);
-    document.getElementById('cisFollowupInput').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        runFollowupEdit();
-      }
-    });
     document.getElementById('cisRefInput').addEventListener('change', handleReferenceUpload);
-    document.getElementById('cisClearHistoryBtn').addEventListener('click', () => {
+    document.getElementById('cisClearHistoryBtn').addEventListener('click', async () => {
+      await dbClear();
       historyItems = [];
-      saveHistory();
       renderHistory();
-      notify('Image history cleared');
+      notify('Saved gallery cleared');
     });
 
-    // Fullscreen overlay controls
-    document.getElementById('cisFsCloseBtn').addEventListener('click', () => {
-      document.getElementById('cisFsOverlay').classList.remove('open');
+    // Fullscreen workspace topbar
+    document.getElementById('cisWsBackBtn').addEventListener('click', closeWorkspace);
+    document.getElementById('cisWsCloseBtn').addEventListener('click', closeWorkspace);
+    document.getElementById('cisWsZoomOutBtn').addEventListener('click', () => {
+      ws.fitMode = false;
+      ws.zoom = Math.max(0.5, Number((ws.zoom - 0.25).toFixed(2)));
+      renderWorkspaceCanvas();
     });
-    document.getElementById('cisFsOverlay').addEventListener('click', (e) => {
-      if (e.target.id === 'cisFsOverlay') e.target.classList.remove('open');
+    document.getElementById('cisWsZoomInBtn').addEventListener('click', () => {
+      ws.fitMode = false;
+      ws.zoom = Math.min(3, Number((ws.zoom + 0.25).toFixed(2)));
+      renderWorkspaceCanvas();
     });
-    document.getElementById('cisFsDownloadBtn').addEventListener('click', () => {
-      const src = document.getElementById('cisFsImg').src;
-      if (src) downloadImage(src, 'cognisphere-image');
+    document.getElementById('cisWsZoomFitBtn').addEventListener('click', () => {
+      ws.fitMode = true;
+      ws.zoom = 1;
+      renderWorkspaceCanvas();
     });
+
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        const fs = document.getElementById('cisFsOverlay');
-        if (fs && fs.classList.contains('open')) { fs.classList.remove('open'); return; }
+      if (ws.open) {
+        if (e.key === 'Escape') { closeWorkspace(); return; }
+        if (e.key === 'ArrowLeft' && ws.sourceList.length > 1) { stepWorkspace(-1); return; }
+        if (e.key === 'ArrowRight' && ws.sourceList.length > 1) { stepWorkspace(1); return; }
+      } else if (e.key === 'Escape') {
         const bd = document.getElementById('cisBackdrop');
         if (bd && bd.classList.contains('open')) close();
       }
     });
   }
 
+  /* ========================================================================
+     MINIMAL IMAGE-FIRST GALLERY CARDS (NO prompts / NO action buttons!)
+     ======================================================================== */
+  function buildMinimalCardHtml(item, idx) {
+    return `
+      <button type="button" class="cis-img-card" data-idx="${idx}" aria-label="Open generated image fullscreen">
+        <img src="${esc(item.url)}" alt="${esc(item.prompt || 'Generated image')}" loading="lazy" />
+        <span class="cis-img-badge">${esc(shortProviderBadge(item))}</span>
+      </button>
+    `;
+  }
+
+  function renderResults() {
+    const host = document.getElementById('cisResultsHost');
+    if (!host) return;
+    if (!galleryItems.length) {
+      host.innerHTML = `
+        <div class="cis-empty">
+          <h3>Free AI Image Gallery</h3>
+          <p>Generate an image on the left to see it here.<br>Click any image to open the full workspace with Download, Edit, Variations, Regenerate, Copy, Share &amp; Prompt Details.</p>
+        </div>
+      `;
+      return;
+    }
+    const singleCls = galleryItems.length === 1 ? ' is-single' : '';
+    host.innerHTML = `<div class="cis-gallery-grid${singleCls}">${galleryItems.map((it, i) => buildMinimalCardHtml(it, i)).join('')}</div>`;
+    host.querySelectorAll('.cis-img-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        openWorkspace(galleryItems, Number(card.getAttribute('data-idx')) || 0);
+      });
+    });
+  }
+
+  function renderHistory() {
+    const grid = document.getElementById('cisHistoryGrid');
+    const title = document.getElementById('cisHistoryTitle');
+    if (!grid || !title) return;
+    // Deduplicate against currently visible gallery items so no duplicate cards show
+    const currentIds = new Set(galleryItems.map((g) => g.id));
+    const filtered = historyItems.filter((h) => !currentIds.has(h.id));
+    if (!filtered.length) {
+      title.style.display = 'none';
+      grid.innerHTML = '';
+      return;
+    }
+    title.style.display = 'flex';
+    grid.innerHTML = filtered.map((it, i) => buildMinimalCardHtml(it, i)).join('');
+    grid.querySelectorAll('.cis-img-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        openWorkspace(filtered, Number(card.getAttribute('data-idx')) || 0);
+      });
+    });
+  }
+
+  /* ========================================================================
+     DEDICATED FULLSCREEN IMAGE WORKSPACE
+     ======================================================================== */
+  function currentWsItem() {
+    return ws.sourceList[ws.index] || null;
+  }
+
+  function openWorkspace(list, idx = 0, tab = 'details') {
+    if (!Array.isArray(list) || !list.length) return;
+    ws.open = true;
+    ws.sourceList = list.slice();
+    ws.index = Math.max(0, Math.min(list.length - 1, idx));
+    ws.tab = tab;
+    ws.zoom = 1;
+    ws.fitMode = true;
+    ws.editPreviewUrl = '';
+    ws.editMeta = null;
+    ws.comparePct = 50;
+    ws.variationItems = [];
+    ws.statusMsg = '';
+    ws.statusError = false;
+    ws.retryDownload = false;
+    document.getElementById('cisWsOverlay').classList.add('open');
+    renderWorkspace();
+  }
+
+  function closeWorkspace() {
+    ws.open = false;
+    ws.editPreviewUrl = '';
+    ws.editMeta = null;
+    document.getElementById('cisWsOverlay').classList.remove('open');
+    renderResults();
+    renderHistory();
+  }
+
+  function stepWorkspace(delta) {
+    if (ws.sourceList.length < 2) return;
+    ws.index = (ws.index + delta + ws.sourceList.length) % ws.sourceList.length;
+    ws.zoom = 1;
+    ws.fitMode = true;
+    ws.editPreviewUrl = '';
+    ws.editMeta = null;
+    ws.variationItems = [];
+    ws.statusMsg = '';
+    ws.statusError = false;
+    renderWorkspace();
+  }
+
+  function renderWorkspace() {
+    const item = currentWsItem();
+    if (!item) return;
+    renderWorkspaceCanvas();
+    renderWorkspacePanel();
+  }
+
+  function renderWorkspaceCanvas() {
+    const item = currentWsItem();
+    const canvas = document.getElementById('cisWsCanvas');
+    const dimsEl = document.getElementById('cisWsDims');
+    if (!item || !canvas) return;
+
+    const dimsText = item.width && item.height
+      ? `${item.width} × ${item.height} · ${item.aspectRatio || ''} · ${inferFormat(item)}`
+      : `${item.aspectRatio || ''} · ${inferFormat(item)}`;
+    dimsEl.textContent = dimsText;
+
+    const navHtml = ws.sourceList.length > 1
+      ? `<button type="button" class="cis-ws-nav-arrow prev" id="cisWsPrevBtn" aria-label="Previous image">‹</button>` +
+        `<button type="button" class="cis-ws-nav-arrow next" id="cisWsNextBtn" aria-label="Next image">›</button>`
+      : '';
+
+    if (ws.tab === 'edit' && ws.editPreviewUrl) {
+      canvas.innerHTML = `${navHtml}
+        <div class="cis-compare-wrap" id="cisCompareWrap">
+          <img src="${esc(item.url)}" alt="Original image" />
+          <div class="cis-compare-after" id="cisCompareAfter" style="clip-path:inset(0 0 0 ${ws.comparePct}%);">
+            <img src="${esc(ws.editPreviewUrl)}" alt="Edited image" />
+          </div>
+          <div class="cis-compare-handle" id="cisCompareHandle" style="left:${ws.comparePct}%;"></div>
+          <input type="range" min="0" max="100" value="${ws.comparePct}" class="cis-compare-range" id="cisCompareRange" aria-label="Before and after comparison slider" />
+          <div class="cis-compare-labels"><span>Before</span><span>After</span></div>
+        </div>
+      `;
+      const range = document.getElementById('cisCompareRange');
+      range.addEventListener('input', () => {
+        ws.comparePct = Number(range.value);
+        document.getElementById('cisCompareAfter').style.clipPath = `inset(0 0 0 ${ws.comparePct}%)`;
+        document.getElementById('cisCompareHandle').style.left = `${ws.comparePct}%`;
+      });
+    } else {
+      const stageCls = ws.fitMode ? 'cis-ws-img-stage' : 'cis-ws-img-stage is-actual';
+      const scaleStyle = ws.fitMode ? '' : `style="transform:scale(${ws.zoom});"`;
+      canvas.innerHTML = `${navHtml}
+        <div class="${stageCls}" ${scaleStyle}>
+          <img id="cisWsMainImg" src="${esc(item.url)}" alt="${esc(item.prompt || 'Generated image')}" />
+        </div>
+      `;
+      const imgEl = document.getElementById('cisWsMainImg');
+      imgEl.onload = () => {
+        if (imgEl.naturalWidth && (!item.width || item.width !== imgEl.naturalWidth)) {
+          item.width = imgEl.naturalWidth;
+          item.height = imgEl.naturalHeight;
+          dimsEl.textContent = `${item.width} × ${item.height} · ${item.aspectRatio || ''} · ${inferFormat(item)}`;
+        }
+      };
+    }
+
+    document.getElementById('cisWsPrevBtn')?.addEventListener('click', () => stepWorkspace(-1));
+    document.getElementById('cisWsNextBtn')?.addEventListener('click', () => stepWorkspace(1));
+  }
+
+  function renderWorkspacePanel() {
+    const item = currentWsItem();
+    const panel = document.getElementById('cisWsPanel');
+    if (!item || !panel) return;
+
+    const tabsHtml = `
+      <div class="cis-ws-tabs">
+        <button type="button" class="cis-ws-tab ${ws.tab === 'details' ? 'active' : ''}" data-ws-tab="details">Details</button>
+        <button type="button" class="cis-ws-tab ${ws.tab === 'edit' ? 'active' : ''}" data-ws-tab="edit">Edit</button>
+        <button type="button" class="cis-ws-tab ${ws.tab === 'variations' ? 'active' : ''}" data-ws-tab="variations">Variations</button>
+      </div>
+    `;
+
+    const statusHtml = ws.statusMsg
+      ? `<div class="cis-ws-status ${ws.statusError ? 'error' : ''}">${esc(ws.statusMsg)}${ws.retryDownload ? ' <button type="button" class="cis-btn xs" id="cisWsRetryDlBtn" style="margin-left:6px;">Retry</button>' : ''}</div>`
+      : '';
+
+    let bodyHtml = '';
+
+    if (ws.tab === 'details') {
+      const created = item.createdAt ? new Date(item.createdAt).toLocaleString() : '—';
+      bodyHtml = `
+        <div class="cis-ws-actions-grid">
+          <button type="button" class="cis-btn primary" id="cisWsDownloadBtn">Download</button>
+          <button type="button" class="cis-btn" id="cisWsEditBtn">Edit Image</button>
+          <button type="button" class="cis-btn" id="cisWsRegenBtn">Regenerate</button>
+          <button type="button" class="cis-btn" id="cisWsVaryBtn">Create Variations</button>
+          <button type="button" class="cis-btn" id="cisWsCopyBtn">Copy Image</button>
+          <button type="button" class="cis-btn" id="cisWsShareBtn">Share Image</button>
+        </div>
+
+        <div class="cis-field">
+          <span class="cis-label">Original Prompt</span>
+          <div class="cis-prompt-box">${esc(item.prompt || '—')}</div>
+        </div>
+
+        ${item.enhancedPrompt && item.enhancedPrompt !== item.prompt ? `
+          <div class="cis-field">
+            <span class="cis-label">Enhanced Prompt</span>
+            <div class="cis-prompt-box">${esc(item.enhancedPrompt)}</div>
+          </div>
+        ` : ''}
+
+        <div class="cis-ws-detail-list">
+          <div class="cis-ws-kv"><span>Dimensions</span><span>${item.width && item.height ? `${item.width} × ${item.height} px` : 'Checking...'}</span></div>
+          <div class="cis-ws-kv"><span>Aspect Ratio</span><span>${esc(item.aspectRatio || '1:1')}</span></div>
+          <div class="cis-ws-kv"><span>Format</span><span>${esc(inferFormat(item))}</span></div>
+          <div class="cis-ws-kv"><span>File Size</span><span>${esc(formatBytes(item.byteSize))}</span></div>
+          <div class="cis-ws-kv"><span>Style</span><span>${esc(item.style || 'auto')}</span></div>
+          <div class="cis-ws-kv"><span>Quality</span><span>${esc(item.quality || 'balanced')}</span></div>
+          <div class="cis-ws-kv"><span>Provider</span><span>${esc(item.providerLabel || item.provider || 'Free Provider')}</span></div>
+          <div class="cis-ws-kv"><span>Model</span><span>${esc(item.model || '—')}</span></div>
+          <div class="cis-ws-kv"><span>Seed</span><span>${item.seed !== null && item.seed !== undefined ? esc(item.seed) : 'Random'}</span></div>
+          <div class="cis-ws-kv"><span>Created</span><span>${esc(created)}</span></div>
+        </div>
+
+        <button type="button" class="cis-btn danger block" id="cisWsDeleteBtn">Delete Image</button>
+      `;
+    } else if (ws.tab === 'edit') {
+      const quickPresets = [
+        'Change the background to a snowy mountain peak',
+        'Make it cinematic with golden hour lighting',
+        'Convert to anime art style',
+        'Change lighting to moody neon night',
+        'Improve texture detail and realism',
+        'Remove background clutter',
+      ];
+      bodyHtml = `
+        <div class="cis-field">
+          <span class="cis-label">Editing Reference (Original)</span>
+          <div class="cis-ref-card">
+            <img class="cis-ref-thumb" src="${esc(item.url)}" alt="Original reference" />
+            <div class="cis-ref-meta"><strong>Original Preserved</strong>Uses real image-to-image (Cloudflare FLUX.2 klein / AI Horde).</div>
+          </div>
+        </div>
+        <div class="cis-field">
+          <label class="cis-label" for="cisWsEditInput">Edit Instruction</label>
+          <textarea id="cisWsEditInput" class="cis-textarea" placeholder="Describe the change (e.g. Change the background to a starry aurora sky)"></textarea>
+        </div>
+        <div class="cis-quick-chips">
+          ${quickPresets.map((p) => `<button type="button" class="cis-chip" data-edit-chip="${esc(p)}">${esc(p.split(' ').slice(0, 3).join(' '))}</button>`).join('')}
+        </div>
+        <button type="button" class="cis-btn primary" id="cisWsRunEditBtn" ${ws.editBusy ? 'disabled' : ''}>${ws.editBusy ? 'Editing...' : 'Generate Edit'}</button>
+        ${ws.editPreviewUrl ? `
+          <div class="cis-ws-actions-grid">
+            <button type="button" class="cis-btn primary" id="cisWsSaveEditBtn">Save Edited</button>
+            <button type="button" class="cis-btn" id="cisWsDlEditBtn">Download Edited</button>
+          </div>
+          <button type="button" class="cis-btn" id="cisWsResetEditBtn">Reset to Original</button>
+        ` : ''}
+        <div class="cis-note">Drag the slider across the image after editing to compare Before vs After. Free reference editing guides the whole frame; pixel-perfect masked object erasure is not guaranteed.</div>
+      `;
+    } else if (ws.tab === 'variations') {
+      bodyHtml = `
+        <div class="cis-note">Variations use <strong>this exact image as reference</strong> (img2img) to keep the main subject while exploring new compositions and details.</div>
+        <button type="button" class="cis-btn primary" id="cisWsRunVaryBtn" ${ws.variationBusy ? 'disabled' : ''}>${ws.variationBusy ? 'Generating variations...' : 'Create 2 Variations'}</button>
+        ${ws.variationItems.length ? `
+          <div class="cis-mini-grid">
+            ${ws.variationItems.map((v, vi) => `
+              <button type="button" class="cis-img-card" data-var-idx="${vi}" aria-label="Open variation ${vi + 1}">
+                <img src="${esc(v.url)}" alt="Variation ${vi + 1}" />
+                <span class="cis-img-badge">Var ${vi + 1}</span>
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+      `;
+    }
+
+    panel.innerHTML = `${tabsHtml}${statusHtml}${bodyHtml}`;
+
+    // Bind panel tabs & buttons
+    panel.querySelectorAll('[data-ws-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ws.tab = btn.getAttribute('data-ws-tab');
+        ws.statusMsg = '';
+        ws.statusError = false;
+        renderWorkspace();
+      });
+    });
+
+    panel.querySelector('#cisWsRetryDlBtn')?.addEventListener('click', () => runWsDownload(item));
+    panel.querySelector('#cisWsDownloadBtn')?.addEventListener('click', () => runWsDownload(item));
+    panel.querySelector('#cisWsEditBtn')?.addEventListener('click', () => { ws.tab = 'edit'; renderWorkspace(); });
+    panel.querySelector('#cisWsVaryBtn')?.addEventListener('click', () => { ws.tab = 'variations'; renderWorkspace(); });
+    panel.querySelector('#cisWsRegenBtn')?.addEventListener('click', () => runWsRegenerate(item));
+    panel.querySelector('#cisWsCopyBtn')?.addEventListener('click', () => runWsCopy(item));
+    panel.querySelector('#cisWsShareBtn')?.addEventListener('click', () => runWsShare(item));
+    panel.querySelector('#cisWsDeleteBtn')?.addEventListener('click', () => runWsDelete(item));
+
+    panel.querySelectorAll('[data-edit-chip]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const inp = panel.querySelector('#cisWsEditInput');
+        if (inp) { inp.value = chip.getAttribute('data-edit-chip'); inp.focus(); }
+      });
+    });
+    panel.querySelector('#cisWsRunEditBtn')?.addEventListener('click', () => runWsEdit(item));
+    panel.querySelector('#cisWsSaveEditBtn')?.addEventListener('click', saveEditedImage);
+    panel.querySelector('#cisWsDlEditBtn')?.addEventListener('click', () => {
+      if (ws.editMeta) runWsDownload(ws.editMeta);
+    });
+    panel.querySelector('#cisWsResetEditBtn')?.addEventListener('click', () => {
+      ws.editPreviewUrl = '';
+      ws.editMeta = null;
+      renderWorkspace();
+    });
+
+    panel.querySelector('#cisWsRunVaryBtn')?.addEventListener('click', () => runWsVariations(item));
+    panel.querySelectorAll('[data-var-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vi = Number(btn.getAttribute('data-var-idx')) || 0;
+        openWorkspace(ws.variationItems, vi, 'details');
+      });
+    });
+  }
+
+  async function runWsDownload(item) {
+    ws.statusMsg = 'Downloading original-resolution image...';
+    ws.statusError = false;
+    ws.retryDownload = false;
+    renderWorkspacePanel();
+    const res = await downloadVerifiedImage(item);
+    if (res.ok) {
+      ws.statusMsg = `Downloaded ${res.filename} (${formatBytes(res.byteSize)})`;
+      ws.statusError = false;
+      notify(`Downloaded ${res.filename}`);
+    } else {
+      ws.statusMsg = `Download failed: ${res.error}`;
+      ws.statusError = true;
+      ws.retryDownload = true;
+    }
+    renderWorkspacePanel();
+  }
+
+  async function runWsCopy(item) {
+    try {
+      if (navigator.clipboard && window.ClipboardItem) {
+        // Convert to PNG blob because ClipboardItem universally accepts image/png
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = item.url; });
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        c.getContext('2d').drawImage(img, 0, 0);
+        const pngBlob = await new Promise((res) => c.toBlob(res, 'image/png'));
+        if (!pngBlob) throw new Error('PNG conversion failed');
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+        ws.statusMsg = 'Image copied to clipboard (PNG).';
+        ws.statusError = false;
+        renderWorkspacePanel();
+        return;
+      }
+    } catch { /* fall through honestly */ }
+    ws.statusMsg = 'Direct image clipboard copy is not supported in this browser for this source. Use Download instead.';
+    ws.statusError = true;
+    renderWorkspacePanel();
+  }
+
+  async function runWsShare(item) {
+    try {
+      if (navigator.share) {
+        if (item.url.startsWith('data:')) {
+          const blob = await (await fetch(item.url)).blob();
+          const file = new File([blob], buildFilename(item), { type: blob.type || 'image/jpeg' });
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ title: 'CogniSphere AI Image', text: item.prompt, files: [file] });
+            ws.statusMsg = 'Image shared.';
+            ws.statusError = false;
+            renderWorkspacePanel();
+            return;
+          }
+        } else {
+          await navigator.share({ title: 'CogniSphere AI Image', text: item.prompt, url: item.url });
+          ws.statusMsg = 'Image link shared.';
+          ws.statusError = false;
+          renderWorkspacePanel();
+          return;
+        }
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+    if (/^https?:\/\//i.test(item.url)) {
+      try {
+        await navigator.clipboard.writeText(item.url);
+        ws.statusMsg = 'Image URL copied for sharing.';
+        ws.statusError = false;
+      } catch {
+        ws.statusMsg = 'Share is not supported in this browser.';
+        ws.statusError = true;
+      }
+    } else {
+      ws.statusMsg = 'Web Share for local images is not supported in this browser. Download to share.';
+      ws.statusError = true;
+    }
+    renderWorkspacePanel();
+  }
+
+  async function runWsDelete(item) {
+    await dbDelete(item.id);
+    galleryItems = galleryItems.filter((g) => g.id !== item.id);
+    historyItems = historyItems.filter((h) => h.id !== item.id);
+    ws.sourceList = ws.sourceList.filter((s) => s.id !== item.id);
+    notify('Image deleted');
+    if (!ws.sourceList.length) {
+      closeWorkspace();
+      return;
+    }
+    ws.index = Math.min(ws.index, ws.sourceList.length - 1);
+    renderWorkspace();
+  }
+
+  async function runWsRegenerate(item) {
+    ws.statusMsg = 'Regenerating a fresh image (original preserved)...';
+    ws.statusError = false;
+    renderWorkspacePanel();
+    const out = await requestFreeGeneration({
+      prompt: item.prompt,
+      style: item.style || 'auto',
+      aspectRatio: item.aspectRatio || '1:1',
+      quality: item.quality || 'balanced',
+      count: 1,
+      enhance: true,
+    });
+    if (!out.ok) {
+      ws.statusMsg = out.error || EXHAUSTED_MSG;
+      ws.statusError = true;
+      renderWorkspacePanel();
+      return;
+    }
+    if (out.items && out.items.length) {
+      await persistNewItems(out.items);
+      ws.sourceList.unshift(out.items[0]);
+      ws.index = 0;
+      ws.statusMsg = 'Generated a new result — original is preserved in gallery.';
+      ws.statusError = false;
+      renderWorkspace();
+    }
+  }
+
+  async function runWsEdit(item) {
+    const inp = document.getElementById('cisWsEditInput');
+    const instr = (inp && inp.value || '').trim();
+    if (!instr) {
+      ws.statusMsg = 'Enter an editing instruction first.';
+      ws.statusError = true;
+      renderWorkspacePanel();
+      return;
+    }
+    if (!item.url.startsWith('data:image/')) {
+      ws.statusMsg = 'This external URL cannot be sent directly as an img2img reference. Regenerate or upload a local image first.';
+      ws.statusError = true;
+      renderWorkspacePanel();
+      return;
+    }
+    ws.editBusy = true;
+    ws.statusMsg = 'Applying real reference-image edit...';
+    ws.statusError = false;
+    renderWorkspacePanel();
+
+    const out = await requestFreeGeneration({
+      prompt: `${item.prompt}. ${instr}`,
+      editInstruction: instr,
+      sourceImage: item.url,
+      style: item.style || 'auto',
+      aspectRatio: item.aspectRatio || '1:1',
+      quality: item.quality || 'balanced',
+      count: 1,
+      enhance: false,
+    });
+    ws.editBusy = false;
+    if (!out.ok || !out.items || !out.items.length) {
+      ws.statusMsg = out.error || EXHAUSTED_MSG;
+      ws.statusError = true;
+      renderWorkspacePanel();
+      return;
+    }
+    const edited = out.items[0];
+    edited.prompt = `${item.prompt} — Edit: ${instr}`;
+    edited.parentImageId = item.id;
+    ws.editPreviewUrl = edited.url;
+    ws.editMeta = edited;
+    ws.comparePct = 50;
+    ws.statusMsg = `Edit ready via ${edited.providerLabel} — drag the slider to compare Before & After.`;
+    ws.statusError = false;
+    renderWorkspace();
+  }
+
+  async function saveEditedImage() {
+    if (!ws.editMeta) return;
+    await persistNewItems([ws.editMeta]);
+    ws.sourceList.unshift(ws.editMeta);
+    ws.index = 0;
+    ws.editPreviewUrl = '';
+    ws.editMeta = null;
+    ws.tab = 'details';
+    ws.statusMsg = 'Edited image saved to gallery (original preserved).';
+    ws.statusError = false;
+    notify('Edited image saved');
+    renderWorkspace();
+  }
+
+  async function runWsVariations(item) {
+    if (!item.url.startsWith('data:image/')) {
+      ws.statusMsg = 'Variations require a stored image reference (data URL).';
+      ws.statusError = true;
+      renderWorkspacePanel();
+      return;
+    }
+    ws.variationBusy = true;
+    ws.statusMsg = 'Generating 2 reference-guided variations...';
+    ws.statusError = false;
+    renderWorkspacePanel();
+    const out = await requestFreeGeneration({
+      prompt: `${item.prompt}, subtle visual variation keeping main subject`,
+      sourceImage: item.url,
+      style: item.style || 'auto',
+      aspectRatio: item.aspectRatio || '1:1',
+      quality: item.quality || 'fast',
+      count: 2,
+      seed: Math.floor(Math.random() * 999999),
+      enhance: false,
+    });
+    ws.variationBusy = false;
+    if (!out.ok || !out.items || !out.items.length) {
+      ws.statusMsg = out.error || EXHAUSTED_MSG;
+      ws.statusError = true;
+      renderWorkspacePanel();
+      return;
+    }
+    await persistNewItems(out.items);
+    ws.variationItems = out.items;
+    ws.statusMsg = `Created ${out.items.length} variations using original image as reference.`;
+    ws.statusError = false;
+    renderWorkspacePanel();
+  }
+
+  /* ========================================================================
+     SHARED GENERATION PIPELINE (Supports sync Cloudflare + async AI Horde)
+     ======================================================================== */
+  async function persistNewItems(items) {
+    for (const it of items) {
+      if (!it.id) it.id = makeId('img');
+      if (!it.createdAt) it.createdAt = Date.now();
+      await dbPut(it);
+    }
+    galleryItems = [...items, ...galleryItems].slice(0, MAX_HISTORY);
+    historyItems = await dbGetAll();
+    if (items[0]) lastGeneratedContext = items[0];
+    renderResults();
+    renderHistory();
+  }
+
+  async function requestFreeGeneration(payload) {
+    try {
+      const res = await fetch('/api/image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || EXHAUSTED_MSG };
+      }
+      if (data.status === 'queued' && data.jobId) {
+        // Wait cleanly for async AI Horde job (no fake % progress)
+        const maxWait = 120000;
+        const t0 = Date.now();
+        while (Date.now() - t0 < maxWait) {
+          await new Promise((r) => setTimeout(r, 3000));
+          const pr = await fetch(`/api/image?action=poll&provider=${encodeURIComponent(data.provider)}&jobId=${encodeURIComponent(data.jobId)}`);
+          const pd = await pr.json().catch(() => ({}));
+          if (pd.status === 'done' && Array.isArray(pd.images) && pd.images.length) {
+            return { ok: true, items: normalizeImages(data, pd.images) };
+          }
+          if (pd.status === 'failed' || !pd.ok) {
+            return { ok: false, error: pd.error || EXHAUSTED_MSG };
+          }
+        }
+        return { ok: false, error: 'Free community queue timed out. Please retry.' };
+      }
+      return { ok: true, items: normalizeImages(data, data.images || []) };
+    } catch (err) {
+      return { ok: false, error: EXHAUSTED_MSG };
+    }
+  }
+
+  function normalizeImages(data, rawImages) {
+    const now = Date.now();
+    return rawImages.map((im) => ({
+      id: makeId('img'),
+      url: im.url,
+      prompt: data.originalPrompt || data.enhancedPrompt || '',
+      enhancedPrompt: data.enhancedPrompt || data.originalPrompt || '',
+      provider: data.provider || 'free',
+      providerLabel: data.providerLabel || data.provider || 'Free Provider',
+      model: im.model || data.model || '',
+      style: data.style || 'auto',
+      aspectRatio: data.aspectRatio || '1:1',
+      quality: data.quality || 'balanced',
+      width: im.width || 0,
+      height: im.height || 0,
+      format: im.format || '',
+      mimeType: im.mimeType || '',
+      byteSize: im.byteSize || 0,
+      seed: im.seed ?? null,
+      editOp: data.editOp || null,
+      createdAt: now,
+    }));
+  }
+
   function handleReferenceUpload(e) {
     const file = e.target.files && e.target.files[0];
     e.target.value = '';
     if (!file) return;
-    if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) {
-      notify('Upload a PNG, JPEG, or WebP image.');
-      return;
-    }
-    if (file.size > 4 * 1024 * 1024) {
-      notify('Reference image must be 4 MB or smaller.');
-      return;
-    }
+    if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) { notify('Upload a PNG, JPEG, or WebP image.'); return; }
+    if (file.size > 4 * 1024 * 1024) { notify('Reference image must be 4 MB or smaller.'); return; }
     const reader = new FileReader();
     reader.onload = () => {
       referenceImage = { dataUrl: String(reader.result || ''), name: file.name, mimeType: file.type };
@@ -354,17 +1176,11 @@
   function renderReferencePreview() {
     const host = document.getElementById('cisRefPreview');
     if (!host) return;
-    if (!referenceImage) {
-      host.innerHTML = '';
-      return;
-    }
+    if (!referenceImage) { host.innerHTML = ''; return; }
     host.innerHTML = `
       <div class="cis-ref-card">
         <img class="cis-ref-thumb" src="${esc(referenceImage.dataUrl)}" alt="Reference image" />
-        <div class="cis-ref-meta">
-          <strong>${esc(referenceImage.name || 'Reference image')}</strong>
-          Used for free img2img / editing (AI Horde or local SD server)
-        </div>
+        <div class="cis-ref-meta"><strong>${esc(referenceImage.name)}</strong>Reference active for img2img edit.</div>
         <button type="button" class="cis-btn xs" id="cisClearRefBtn">Remove</button>
       </div>
     `;
@@ -377,11 +1193,7 @@
   async function runPromptEnhance() {
     const promptEl = document.getElementById('cisPrompt');
     const raw = (promptEl.value || '').trim();
-    if (!raw) {
-      notify('Enter a prompt first');
-      promptEl.focus();
-      return;
-    }
+    if (!raw) { notify('Enter a prompt first'); promptEl.focus(); return; }
     const btn = document.getElementById('cisEnhanceBtn');
     btn.disabled = true;
     btn.textContent = 'Enhancing...';
@@ -404,7 +1216,7 @@
       if (data.negativePrompt && !document.getElementById('cisNegPrompt').value) {
         document.getElementById('cisNegPrompt').value = data.negativePrompt;
       }
-      notify('Prompt enhanced — feel free to edit it');
+      notify('Prompt enhanced — editable before generating');
     } catch (err) {
       notify(err.message || 'Prompt enhancement failed');
     } finally {
@@ -416,17 +1228,11 @@
   function renderGenCard(state) {
     const host = document.getElementById('cisGenCardHost');
     if (!host) return;
-    if (!state) {
-      host.innerHTML = '';
-      return;
-    }
+    if (!state) { host.innerHTML = ''; return; }
     const tags = [];
     if (state.providerLabel) tags.push(state.providerLabel);
-    if (state.model) tags.push(state.model);
     if (state.aspectRatio) tags.push(state.aspectRatio);
     if (state.quality) tags.push(state.quality);
-    if (state.editOp) tags.push(`edit: ${state.editOp.replace(/_/g, ' ')}`);
-
     host.innerHTML = `
       <div class="cis-gen-card ${state.error ? 'error' : ''}">
         <div class="cis-gen-head">
@@ -437,26 +1243,16 @@
           </div>
         </div>
         ${state.loading ? '<div class="cis-pulse-line" aria-hidden="true"></div>' : ''}
-        ${state.prompt ? `<div class="cis-gen-prompt">${esc(state.prompt)}</div>` : ''}
-        ${state.note ? `<div style="font-size:11.5px;color:#BDBDBD;">${esc(state.note)}</div>` : ''}
         ${tags.length ? `<div class="cis-gen-meta">${tags.map((t) => `<span class="cis-meta-tag">${esc(t)}</span>`).join('')}</div>` : ''}
       </div>
     `;
-    const cancelBtn = document.getElementById('cisCancelGenBtn');
-    if (cancelBtn) cancelBtn.addEventListener('click', cancelActiveGeneration);
-    const retryBtn = document.getElementById('cisRetryGenBtn');
-    if (retryBtn) retryBtn.addEventListener('click', () => runGenerate());
+    document.getElementById('cisCancelGenBtn')?.addEventListener('click', cancelActiveGeneration);
+    document.getElementById('cisRetryGenBtn')?.addEventListener('click', () => runGenerate());
   }
 
   function cancelActiveGeneration() {
-    if (activeAbort) {
-      activeAbort.abort();
-      activeAbort = null;
-    }
-    if (activePollTimer) {
-      clearTimeout(activePollTimer);
-      activePollTimer = null;
-    }
+    if (activeAbort) { activeAbort.abort(); activeAbort = null; }
+    if (activePollTimer) { clearTimeout(activePollTimer); activePollTimer = null; }
     if (activeJob) {
       fetch('/api/image', {
         method: 'POST',
@@ -465,8 +1261,9 @@
       }).catch(() => {});
       activeJob = null;
     }
-    document.getElementById('cisGenerateBtn').disabled = false;
-    renderGenCard({ statusText: 'Generation canceled.', error: false });
+    const genBtn = document.getElementById('cisGenerateBtn');
+    if (genBtn) genBtn.disabled = false;
+    renderGenCard({ statusText: 'Generation canceled.' });
   }
 
   async function loadPuterScript() {
@@ -483,46 +1280,14 @@
     });
   }
 
-  async function runPuterGeneration(prompt, style, aspectRatio, quality) {
-    renderGenCard({ statusText: 'Connecting to Puter.js (your free Puter account)...', prompt, loading: true, canCancel: true });
-    const ok = await loadPuterScript();
-    if (!ok) {
-      renderGenCard({ statusText: 'Could not load Puter.js client SDK. Try Auto (Free Only) instead.', error: true });
-      return;
-    }
-    try {
-      const imgEl = await window.puter.ai.txt2img(prompt, { model: 'prunaai/p-image' });
-      const src = imgEl && imgEl.src ? imgEl.src : '';
-      if (!src) throw new Error('Puter.js returned no image.');
-      handleFinishedImages({
-        provider: 'puter',
-        providerLabel: 'Puter.js (User Account)',
-        model: 'prunaai/p-image',
-        originalPrompt: prompt,
-        enhancedPrompt: prompt,
-        style,
-        aspectRatio,
-        quality,
-        images: [{ url: src, mimeType: 'image/png' }],
-      });
-    } catch (err) {
-      renderGenCard({ statusText: err.message || 'Puter.js generation failed or was canceled.', error: true });
-    }
-  }
-
   async function runGenerate(overrides = {}) {
     if (activeAbort || activePollTimer) cancelActiveGeneration();
-
     const promptInput = document.getElementById('cisPrompt');
     const enhancedInput = document.getElementById('cisEnhancedPrompt');
     const rawPrompt = String(overrides.prompt !== undefined ? overrides.prompt : promptInput.value || '').trim();
-    if (!rawPrompt) {
-      notify('Enter an image prompt first');
-      promptInput.focus();
-      return;
-    }
+    if (!rawPrompt) { notify('Enter an image prompt first'); promptInput.focus(); return; }
 
-    const useEditedEnhanced = !overrides.prompt
+    const useEdited = !overrides.prompt
       && document.getElementById('cisEnhancedWrap').style.display !== 'none'
       && enhancedInput.value.trim();
 
@@ -536,26 +1301,43 @@
     const denoisingStrength = Number(document.getElementById('cisDenoise').value) || 0.65;
     const autoEnhance = overrides.enhance !== undefined
       ? Boolean(overrides.enhance)
-      : (!useEditedEnhanced && document.getElementById('cisAutoEnhance').checked);
-
-    const promptToSend = useEditedEnhanced ? enhancedInput.value.trim() : rawPrompt;
-    const refData = overrides.sourceImage !== undefined
-      ? overrides.sourceImage
-      : (referenceImage ? referenceImage.dataUrl : '');
+      : (!useEdited && document.getElementById('cisAutoEnhance').checked);
+    const promptToSend = useEdited ? enhancedInput.value.trim() : rawPrompt;
+    const refData = overrides.sourceImage !== undefined ? overrides.sourceImage : (referenceImage ? referenceImage.dataUrl : '');
 
     const genBtn = document.getElementById('cisGenerateBtn');
     genBtn.disabled = true;
 
     if (provider === 'puter' && !refData) {
-      await runPuterGeneration(promptToSend, style, aspectRatio, quality);
+      renderGenCard({ statusText: 'Connecting to Puter.js (your free Puter account)...', aspectRatio, quality, loading: true, canCancel: true });
+      const ok = await loadPuterScript();
+      if (!ok) {
+        renderGenCard({ statusText: 'Could not load Puter.js SDK. Select Auto (Free Only) instead.', error: true });
+        genBtn.disabled = false;
+        return;
+      }
+      try {
+        const imgEl = await window.puter.ai.txt2img(promptToSend, { model: 'prunaai/p-image' });
+        const src = imgEl && imgEl.src ? imgEl.src : '';
+        if (!src) throw new Error('Puter.js returned no image.');
+        const dims = await measureImageBlobMeta(src);
+        const items = [{
+          id: makeId('img'), url: src, prompt: promptToSend, enhancedPrompt: promptToSend,
+          provider: 'puter', providerLabel: 'Puter.js', model: 'prunaai/p-image',
+          style, aspectRatio, quality, width: dims.width, height: dims.height, createdAt: Date.now(),
+        }];
+        await persistNewItems(items);
+        renderGenCard(null);
+      } catch (err) {
+        renderGenCard({ statusText: err.message || 'Puter.js generation failed.', error: true });
+      }
       genBtn.disabled = false;
       return;
     }
 
     activeAbort = new AbortController();
     renderGenCard({
-      statusText: refData ? 'Submitting free image edit request...' : 'Requesting free image provider...',
-      prompt: promptToSend,
+      statusText: refData ? 'Generating reference-guided image...' : 'Generating...',
       aspectRatio,
       quality,
       loading: true,
@@ -569,7 +1351,6 @@
         signal: activeAbort.signal,
         body: JSON.stringify({
           prompt: promptToSend,
-          editInstruction: overrides.editInstruction || '',
           style,
           aspectRatio,
           quality,
@@ -586,13 +1367,7 @@
       activeAbort = null;
 
       if (!res.ok || !data.ok) {
-        renderGenCard({
-          statusText: data.error || EXHAUSTED_MSG,
-          prompt: promptToSend,
-          aspectRatio,
-          quality,
-          error: true,
-        });
+        renderGenCard({ statusText: data.error || EXHAUSTED_MSG, aspectRatio, quality, error: true });
         genBtn.disabled = false;
         fetchProviders();
         return;
@@ -600,41 +1375,31 @@
 
       if (data.status === 'queued' && data.jobId) {
         activeJob = { provider: data.provider, jobId: data.jobId };
-        renderGenCard({
-          statusText: `Queued on ${data.providerLabel} — waiting for free worker...`,
-          prompt: data.enhancedPrompt || promptToSend,
-          providerLabel: data.providerLabel,
-          model: data.model,
-          aspectRatio,
-          quality,
-          editOp: data.editOp,
-          note: data.editLimitationNote || 'Real queue status updates every 3s (no fake percentage).',
-          loading: true,
-          canCancel: true,
-        });
+        renderGenCard({ statusText: `Queued on ${data.providerLabel}...`, providerLabel: data.providerLabel, aspectRatio, quality, loading: true, canCancel: true });
         pollAsyncJob(data);
         return;
       }
 
-      handleFinishedImages(data);
+      const items = normalizeImages(data, data.images || []);
+      await persistNewItems(items);
+      renderGenCard(null);
       genBtn.disabled = false;
       fetchProviders();
     } catch (err) {
       activeAbort = null;
       genBtn.disabled = false;
       if (err && err.name === 'AbortError') return;
-      renderGenCard({ statusText: EXHAUSTED_MSG, prompt: promptToSend, error: true });
+      renderGenCard({ statusText: EXHAUSTED_MSG, error: true });
     }
   }
 
   function pollAsyncJob(initialData) {
     const startTime = Date.now();
-    const maxWaitMs = 150000;
     const step = async () => {
       if (!activeJob) return;
-      if (Date.now() - startTime > maxWaitMs) {
+      if (Date.now() - startTime > 150000) {
         cancelActiveGeneration();
-        renderGenCard({ statusText: 'Free community queue timed out. Please retry or configure Cloudflare/NVIDIA.', error: true });
+        renderGenCard({ statusText: 'Free community queue timed out. Please retry.', error: true });
         return;
       }
       try {
@@ -645,7 +1410,8 @@
           activeJob = null;
           activePollTimer = null;
           document.getElementById('cisGenerateBtn').disabled = false;
-          handleFinishedImages({ ...initialData, images: data.images });
+          await persistNewItems(normalizeImages(initialData, data.images));
+          renderGenCard(null);
           fetchProviders();
           return;
         }
@@ -653,20 +1419,16 @@
           activeJob = null;
           activePollTimer = null;
           document.getElementById('cisGenerateBtn').disabled = false;
-          renderGenCard({ statusText: data.error || 'Free worker failed to generate image.', error: true });
+          renderGenCard({ statusText: data.error || 'Free worker failed.', error: true });
           return;
         }
         const pos = typeof data.queuePosition === 'number' ? `Position #${data.queuePosition}` : 'In queue';
         const wait = typeof data.waitTimeSec === 'number' ? ` · est. ~${data.waitTimeSec}s` : '';
         renderGenCard({
           statusText: `Queued on ${initialData.providerLabel} — ${pos}${wait}`,
-          prompt: initialData.enhancedPrompt || initialData.originalPrompt,
           providerLabel: initialData.providerLabel,
-          model: initialData.model,
           aspectRatio: initialData.aspectRatio,
           quality: initialData.quality,
-          editOp: initialData.editOp,
-          note: data.isPossible === false ? 'No free worker currently matches these settings. Try Fast quality.' : (initialData.editLimitationNote || ''),
           loading: true,
           canCancel: true,
         });
@@ -678,242 +1440,14 @@
     activePollTimer = setTimeout(step, 2500);
   }
 
-  function handleFinishedImages(data) {
-    const imgs = Array.isArray(data.images) ? data.images : [];
-    if (!imgs.length) {
-      renderGenCard({ statusText: EXHAUSTED_MSG, error: true });
-      return;
-    }
-    const ts = new Date().toISOString();
-    activeResults = imgs.map((im) => ({
-      url: im.url,
-      seed: im.seed ?? null,
-      prompt: data.originalPrompt || data.enhancedPrompt || '',
-      enhancedPrompt: data.enhancedPrompt || data.originalPrompt || '',
-      provider: data.provider,
-      providerLabel: data.providerLabel || data.provider,
-      model: im.model || data.model || '',
-      style: data.style || 'auto',
-      aspectRatio: data.aspectRatio || '1:1',
-      quality: data.quality || 'balanced',
-      editOp: data.editOp || null,
-      ts,
-    }));
-
-    lastGeneratedContext = { ...activeResults[0] };
-    document.getElementById('cisFollowupRow').style.display = 'flex';
-
-    // Save compact thumbnails/entries into history (remote URLs directly, data URLs resized safely)
-    activeResults.forEach((item) => {
-      historyItems.unshift({
-        url: item.url.startsWith('http') || item.url.length < 180000 ? item.url : '',
-        prompt: item.prompt,
-        enhancedPrompt: item.enhancedPrompt,
-        providerLabel: item.providerLabel,
-        model: item.model,
-        aspectRatio: item.aspectRatio,
-        quality: item.quality,
-        seed: item.seed,
-        ts,
-      });
-    });
-    historyItems = historyItems.filter((h) => h.url).slice(0, MAX_HISTORY);
-    saveHistory();
-
-    renderGenCard({
-      statusText: `Generated ${imgs.length} image${imgs.length > 1 ? 's' : ''} via ${data.providerLabel || data.provider}`,
-      providerLabel: data.providerLabel,
-      model: data.model,
-      aspectRatio: data.aspectRatio,
-      quality: data.quality,
-      editOp: data.editOp,
-      note: data.editLimitationNote || '',
-      loading: false,
-      canCancel: false,
-    });
-    renderResults();
-    renderHistory();
-  }
-
-  function runFollowupEdit() {
-    const inp = document.getElementById('cisFollowupInput');
-    const instr = (inp.value || '').trim();
-    if (!instr) return;
-    if (!lastGeneratedContext) {
-      runGenerate({ prompt: instr });
-      inp.value = '';
-      return;
-    }
-    const mergedPrompt = `${lastGeneratedContext.prompt}. ${instr}`;
-    document.getElementById('cisPrompt').value = mergedPrompt;
-    inp.value = '';
-    // Use previous image as img2img reference if it's a base64 data URL (AI Horde / local)
-    const refUrl = lastGeneratedContext.url && lastGeneratedContext.url.startsWith('data:image/')
-      ? lastGeneratedContext.url
-      : '';
-    if (refUrl) {
-      referenceImage = { dataUrl: refUrl, name: 'Previous image', mimeType: 'image/png' };
-      renderReferencePreview();
-    }
-    runGenerate({
-      prompt: mergedPrompt,
-      editInstruction: instr,
-      sourceImage: refUrl || undefined,
-      provider: refUrl && document.getElementById('cisProvider').value === 'auto' ? 'aihorde' : document.getElementById('cisProvider').value,
-    });
-  }
-
-  function renderResultCardHtml(item, idx, isHistory = false) {
-    return `
-      <div class="cis-result-card" data-res-idx="${idx}" data-is-hist="${isHistory ? '1' : '0'}">
-        <div class="cis-result-img-wrap" data-act="fullscreen">
-          <img src="${esc(item.url)}" alt="${esc(item.prompt)}" loading="lazy" />
-        </div>
-        <div class="cis-result-info">
-          <div class="cis-result-prompt" title="${esc(item.prompt)}">${esc(item.prompt)}</div>
-          <div class="cis-result-sub">
-            <span>${esc(item.providerLabel || 'Free Provider')}</span>
-            ${item.aspectRatio ? `<span>· ${esc(item.aspectRatio)}</span>` : ''}
-            ${item.seed !== null && item.seed !== undefined ? `<span>· seed ${esc(item.seed)}</span>` : ''}
-          </div>
-          <div class="cis-result-actions">
-            <button type="button" class="cis-btn xs" data-act="download">Download</button>
-            <button type="button" class="cis-btn xs" data-act="fullscreen">Fullscreen</button>
-            <button type="button" class="cis-btn xs" data-act="copy">Copy</button>
-            <button type="button" class="cis-btn xs" data-act="edit">Edit</button>
-            <button type="button" class="cis-btn xs" data-act="regen">Regenerate</button>
-            <button type="button" class="cis-btn xs" data-act="vary">Variations</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  function bindCardActions(container, list) {
-    container.querySelectorAll('.cis-result-card').forEach((card) => {
-      const idx = Number(card.getAttribute('data-res-idx'));
-      const item = list[idx];
-      if (!item) return;
-      card.addEventListener('click', (e) => {
-        const actEl = e.target.closest('[data-act]');
-        if (!actEl) return;
-        const act = actEl.getAttribute('data-act');
-        if (act === 'fullscreen') {
-          document.getElementById('cisFsImg').src = item.url;
-          document.getElementById('cisFsOverlay').classList.add('open');
-        } else if (act === 'download') {
-          downloadImage(item.url, item.prompt);
-        } else if (act === 'copy') {
-          copyImageOrPrompt(item.url, item.prompt);
-        } else if (act === 'edit') {
-          lastGeneratedContext = { ...item };
-          document.getElementById('cisPrompt').value = item.prompt;
-          if (item.url.startsWith('data:image/')) {
-            referenceImage = { dataUrl: item.url, name: 'Selected image', mimeType: 'image/png' };
-            renderReferencePreview();
-            notify('Loaded into Reference Image — describe your edit');
-          } else {
-            notify('Prompt loaded — upload or generate a base64 image for img2img edits');
-          }
-          document.getElementById('cisFollowupRow').style.display = 'flex';
-          document.getElementById('cisFollowupInput').focus();
-        } else if (act === 'regen') {
-          document.getElementById('cisPrompt').value = item.prompt;
-          runGenerate({ prompt: item.prompt, style: item.style, aspectRatio: item.aspectRatio, quality: item.quality, seed: '' });
-        } else if (act === 'vary') {
-          document.getElementById('cisPrompt').value = item.prompt;
-          const randSeed = Math.floor(Math.random() * 999999);
-          runGenerate({
-            prompt: item.prompt,
-            style: item.style,
-            aspectRatio: item.aspectRatio,
-            quality: item.quality,
-            seed: randSeed,
-            sourceImage: item.url.startsWith('data:image/') ? item.url : undefined,
-            provider: item.url.startsWith('data:image/') ? 'aihorde' : undefined,
-          });
-        }
-      });
-    });
-  }
-
-  function renderResults() {
-    const host = document.getElementById('cisResultsHost');
-    if (!host) return;
-    if (!activeResults.length) {
-      host.innerHTML = `
-        <div class="cis-empty">
-          <h3>Free AI Image Studio</h3>
-          <p>Enter a prompt on the left and click <strong>Generate Image</strong>.<br>Routes strictly through free providers (Cloudflare Workers AI, NVIDIA NIM, AI Horde free anonymous, or your local SD server).</p>
-        </div>
-      `;
-      return;
-    }
-    host.innerHTML = `<div class="cis-results-grid">${activeResults.map((it, i) => renderResultCardHtml(it, i, false)).join('')}</div>`;
-    bindCardActions(host, activeResults);
-  }
-
-  function renderHistory() {
-    const grid = document.getElementById('cisHistoryGrid');
-    const title = document.getElementById('cisHistoryTitle');
-    if (!grid || !title) return;
-    if (!historyItems.length) {
-      title.style.display = 'none';
-      grid.innerHTML = '';
-      return;
-    }
-    title.style.display = 'flex';
-    grid.innerHTML = historyItems.map((it, i) => renderResultCardHtml(it, i, true)).join('');
-    bindCardActions(grid, historyItems);
-  }
-
-  async function downloadImage(url, prompt) {
-    const slug = String(prompt || 'cognisphere-image').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'cognisphere-image';
-    try {
-      const res = await fetch(url);
-      const blob = await res.blob();
-      const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = `${slug}.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => { a.remove(); URL.revokeObjectURL(objUrl); }, 2000);
-      notify(`Downloaded ${slug}.${ext}`);
-    } catch {
-      window.open(url, '_blank', 'noopener,noreferrer');
-      notify('Opened image in new tab — right-click to save');
-    }
-  }
-
-  async function copyImageOrPrompt(url, prompt) {
-    try {
-      if (navigator.clipboard && window.ClipboardItem && url.startsWith('data:')) {
-        const res = await fetch(url);
-        const blob = await res.blob();
-        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
-        notify('Image copied to clipboard');
-        return;
-      }
-    } catch { /* fallback below */ }
-    try {
-      await navigator.clipboard.writeText(prompt || url);
-      notify('Prompt copied');
-    } catch {
-      notify('Copy unavailable');
-    }
-  }
-
   function open(opts = {}) {
     ensureStudioDom();
     document.getElementById('cisBackdrop').classList.add('open');
     fetchProviders();
+    hydrateHistory();
     if (opts.prompt) {
       document.getElementById('cisPrompt').value = String(opts.prompt);
-      if (opts.autoGenerate) {
-        setTimeout(() => runGenerate({ prompt: opts.prompt }), 120);
-      }
+      if (opts.autoGenerate) setTimeout(() => runGenerate({ prompt: opts.prompt }), 120);
     }
   }
 
@@ -922,7 +1456,6 @@
     if (bd) bd.classList.remove('open');
   }
 
-  // Expose public API & wire sidebar / composer buttons cleanly
   window.CogniImageStudio = { open, close, generate: runGenerate };
 
   function wireEntryButtons() {
@@ -951,13 +1484,10 @@
     }
   }
 
-  // Natural-language conversational shortcut: detect explicit "generate/create an image of ..." in chat
   function wireNaturalLanguageTrigger() {
     if (document.body.dataset.cisNlBound) return;
     document.body.dataset.cisNlBound = '1';
     const IMG_GEN_RE = /^(?:please\s+)?(?:generate|create|make|draw|paint|render)\s+(?:an?\s+|me\s+an?\s+)?(?:ai\s+)?(?:image|picture|photo|illustration|artwork|poster|logo|wallpaper)\s+(?:of|showing|with|for)\s+(.{4,})/i;
-    const EDIT_FOLLOWUP_RE = /^(?:make\s+it\s+(?:more\s+)?(?:realistic|cinematic|brighter|darker|vibrant|minimal|3d|anime)|change\s+(?:the\s+)?background\b|remove\s+(?:the\s+)?\w+|add\s+(?:a|an|some)\s+\w+)/i;
-
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.shiftKey) return;
       const t = e.target;
@@ -970,15 +1500,6 @@
         e.stopPropagation();
         t.value = '';
         open({ prompt: m[1].trim(), autoGenerate: true });
-        return;
-      }
-      if (lastGeneratedContext && EDIT_FOLLOWUP_RE.test(val)) {
-        e.preventDefault();
-        e.stopPropagation();
-        t.value = '';
-        open();
-        document.getElementById('cisFollowupInput').value = val;
-        runFollowupEdit();
       }
     }, true);
   }

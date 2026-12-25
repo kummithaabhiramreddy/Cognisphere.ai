@@ -8,6 +8,9 @@ const {
   classifyEditOperation,
   EXHAUSTED_MESSAGE,
   scrubSecrets,
+  getImageDimensionsFromBuffer,
+  isSafeDownloadUrl,
+  sanitizeDownloadFilename,
 } = require('./image-gen.js');
 
 function saveEnv(keys) {
@@ -85,16 +88,20 @@ async function runTests() {
     delete process.env.LOCAL_IMAGE_URL;
     try {
       let calledUrl = '';
+      let sentBody = null;
       const engine = createImageEngine({
-        fetch: async (url) => {
+        fetch: async (url, opts) => {
           calledUrl = url;
+          sentBody = opts.body;
           return makeRes({ success: true, result: { image: 'QUJDRA==' } });
         },
       });
       const out = await engine.generateImage({ prompt: 'A red fox', aspectRatio: '16:9', quality: 'fast' });
       assert.strictEqual(out.ok, true);
       assert.strictEqual(out.provider, 'cloudflare');
-      assert.ok(calledUrl.includes('flux-1-schnell'));
+      assert.ok(calledUrl.includes('flux-2-klein-4b'));
+      assert.strictEqual(sentBody.get('width'), '1024');
+      assert.strictEqual(sentBody.get('height'), '576');
       assert.strictEqual(out.images[0].url, 'data:image/jpeg;base64,QUJDRA==');
     } finally {
       restoreEnv(prev);
@@ -234,6 +241,25 @@ async function runTests() {
     assert.strictEqual(classifyEditOperation('change the background to a beach'), 'background_replacement');
     assert.strictEqual(classifyEditOperation('make it anime style'), 'style_transformation');
     assert.strictEqual(classifyEditOperation('restore this old blurry photo'), 'restoration');
+  });
+
+  t('11. Binary header dimension parser & SSRF-safe download URL validator', async () => {
+    // Minimal fake PNG header with 1024x576 dimensions
+    const png = Buffer.alloc(32);
+    Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).copy(png, 0);
+    png.writeUInt32BE(1024, 16);
+    png.writeUInt32BE(576, 20);
+    const dims = getImageDimensionsFromBuffer(png);
+    assert.strictEqual(dims.format, 'png');
+    assert.strictEqual(dims.width, 1024);
+    assert.strictEqual(dims.height, 576);
+
+    assert.strictEqual(isSafeDownloadUrl('https://cdn.example.com/img.png'), true);
+    assert.strictEqual(isSafeDownloadUrl('http://cdn.example.com/img.png'), false);
+    assert.strictEqual(isSafeDownloadUrl('https://127.0.0.1/secret.png'), false);
+    assert.strictEqual(isSafeDownloadUrl('https://localhost:3000/a.png'), false);
+    assert.strictEqual(isSafeDownloadUrl('https://169.254.169.254/latest/meta-data'), false);
+    assert.strictEqual(sanitizeDownloadFilename('My City! 16:9', 'jpeg'), 'my-city-16-9.jpg');
   });
 
   let passed = 0;
