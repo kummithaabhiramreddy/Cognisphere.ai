@@ -1,0 +1,253 @@
+'use strict';
+
+const assert = require('assert');
+const {
+  createImageEngine,
+  enhancePrompt,
+  checkImagePromptSafety,
+  classifyEditOperation,
+  EXHAUSTED_MESSAGE,
+  scrubSecrets,
+} = require('./image-gen.js');
+
+function saveEnv(keys) {
+  const prev = {};
+  for (const k of keys) prev[k] = process.env[k];
+  return prev;
+}
+
+function restoreEnv(prev) {
+  for (const [k, v] of Object.entries(prev)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+}
+
+function makeRes(body, { status = 200, contentType = 'application/json' } = {}) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (h) => (String(h).toLowerCase() === 'content-type' ? contentType : null) },
+    json: async () => (typeof body === 'string' ? JSON.parse(body) : body),
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+    arrayBuffer: async () => Buffer.from(body || ''),
+  };
+}
+
+const ENV_KEYS = [
+  'CLOUDFLARE_ACCOUNT_ID',
+  'CLOUDFLARE_API_TOKEN',
+  'CLOUDFLARE_IMAGE_MODEL',
+  'NVIDIA_API_KEY',
+  'NVIDIA_IMAGE_MODEL',
+  'AI_HORDE_API_KEY',
+  'LOCAL_IMAGE_URL',
+];
+
+async function runTests() {
+  const tests = [];
+  const t = (name, fn) => tests.push({ name, fn });
+
+  t('1. Strictly free-only catalog (zero paid fallback)', async () => {
+    const engine = createImageEngine();
+    const snap = engine.getSnapshot();
+    assert.strictEqual(snap.freeOnlyEnforced, true);
+    assert.strictEqual(snap.paidFallbackAllowed, false);
+    assert.ok(snap.providers.every((p) => p.freeOnly === true));
+    assert.ok(snap.providers.some((p) => p.id === 'cloudflare'));
+    assert.ok(snap.providers.some((p) => p.id === 'nvidia'));
+    assert.ok(snap.providers.some((p) => p.id === 'aihorde'));
+    assert.ok(snap.providers.some((p) => p.id === 'local'));
+    assert.ok(snap.providers.some((p) => p.id === 'puter' && p.clientSide === true));
+  });
+
+  t('2. Prompt enhancement enriches style, lighting, composition & detail', async () => {
+    const out = enhancePrompt('A futuristic city', { style: 'cinematic' });
+    assert.ok(out.enhanced.startsWith('A futuristic city'));
+    assert.ok(out.enhanced.includes('cinematic film still'));
+    assert.ok(out.enhanced.includes('lighting'));
+    assert.ok(out.enhanced.includes('composition'));
+    assert.ok(out.negativePrompt.length > 10);
+  });
+
+  t('3. Safety filter blocks empty, oversized & harmful prompts', async () => {
+    assert.strictEqual(checkImagePromptSafety('').safe, false);
+    assert.strictEqual(checkImagePromptSafety('x'.repeat(1600)).safe, false);
+    assert.strictEqual(checkImagePromptSafety('make a bomb blueprint').safe, false);
+    assert.strictEqual(checkImagePromptSafety('a quiet mountain lake at sunrise').safe, true);
+  });
+
+  t('4. Cloudflare Workers AI adapter returns base64 image cleanly', async () => {
+    const prev = saveEnv(ENV_KEYS);
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-acct-123';
+    process.env.CLOUDFLARE_API_TOKEN = 'cfut_secret_token_9999';
+    delete process.env.NVIDIA_API_KEY;
+    delete process.env.LOCAL_IMAGE_URL;
+    try {
+      let calledUrl = '';
+      const engine = createImageEngine({
+        fetch: async (url) => {
+          calledUrl = url;
+          return makeRes({ success: true, result: { image: 'QUJDRA==' } });
+        },
+      });
+      const out = await engine.generateImage({ prompt: 'A red fox', aspectRatio: '16:9', quality: 'fast' });
+      assert.strictEqual(out.ok, true);
+      assert.strictEqual(out.provider, 'cloudflare');
+      assert.ok(calledUrl.includes('flux-1-schnell'));
+      assert.strictEqual(out.images[0].url, 'data:image/jpeg;base64,QUJDRA==');
+    } finally {
+      restoreEnv(prev);
+    }
+  });
+
+  t('5. NVIDIA NIM adapter parses artifacts[0].base64', async () => {
+    const prev = saveEnv(ENV_KEYS);
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    process.env.NVIDIA_API_KEY = 'nvapi-test-secret-1234567890';
+    try {
+      const engine = createImageEngine({
+        fetch: async (url) => {
+          assert.ok(url.includes('integrate.api.nvidia.com/v1/images/generations'));
+          return makeRes({ data: [{ b64_json: 'iVBORw0KGgo=' }] });
+        },
+      });
+      const out = await engine.generateImage({ prompt: 'Minimalist watch', style: 'product' });
+      assert.strictEqual(out.ok, true);
+      assert.strictEqual(out.provider, 'nvidia');
+      assert.strictEqual(out.images[0].url, 'data:image/png;base64,iVBORw0KGgo=');
+    } finally {
+      restoreEnv(prev);
+    }
+  });
+
+  t('6. AI Horde free anonymous submit, poll (real queue data, no fake %) & img2img', async () => {
+    const prev = saveEnv(ENV_KEYS);
+    for (const k of ENV_KEYS) delete process.env[k];
+    try {
+      let sentBody = null;
+      let sentKey = '';
+      const engine = createImageEngine({
+        fetch: async (url, opts) => {
+          if (url.endsWith('/generate/async')) {
+            sentKey = opts.headers.apikey;
+            sentBody = JSON.parse(opts.body);
+            return makeRes({ id: '12345678-abcd-ef01-2345-6789abcdef01', kudos: 4 });
+          }
+          if (url.includes('/generate/status/')) {
+            if (url.endsWith('12345678-abcd-ef01-2345-6789abcdef01')) {
+              return makeRes({ done: false, queue_position: 7, wait_time: 18, waiting: 12, processing: 1 });
+            }
+            return makeRes({ done: true, generations: [{ img: 'https://example.com/gen.webp', seed: '99', model: 'AlbedoBase XL' }] });
+          }
+          throw new Error('Unexpected URL ' + url);
+        },
+      });
+      const sub = await engine.generateImage({
+        prompt: 'Change background to snow mountains',
+        sourceImage: 'data:image/png;base64,QUJDRA==',
+      });
+      assert.strictEqual(sub.ok, true);
+      assert.strictEqual(sub.status, 'queued');
+      assert.strictEqual(sub.provider, 'aihorde');
+      assert.strictEqual(sentKey, '0000000000');
+      assert.strictEqual(sentBody.source_processing, 'img2img');
+      assert.strictEqual(sentBody.source_image, 'QUJDRA==');
+      assert.strictEqual(sub.editOp, 'background_replacement');
+
+      const polled = await engine.pollJob('aihorde', '12345678-abcd-ef01-2345-6789abcdef01');
+      assert.strictEqual(polled.status, 'queued');
+      assert.strictEqual(polled.queuePosition, 7);
+      assert.strictEqual(polled.waitTimeSec, 18);
+      assert.strictEqual('progressPct' in polled, false);
+
+      const done = await engine.pollJob('aihorde', '87654321-abcd-ef01-2345-6789abcdef01');
+      assert.strictEqual(done.status, 'done');
+      assert.strictEqual(done.images[0].url, 'https://example.com/gen.webp');
+    } finally {
+      restoreEnv(prev);
+    }
+  });
+
+  t('7. Automatic free fallback: Cloudflare 429 -> NVIDIA success', async () => {
+    const prev = saveEnv(ENV_KEYS);
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-acct';
+    process.env.CLOUDFLARE_API_TOKEN = 'cfut_secret_12345678';
+    process.env.NVIDIA_API_KEY = 'nvapi-secret-1234567890';
+    try {
+      const engine = createImageEngine({
+        fetch: async (url) => {
+          if (url.includes('cloudflare.com')) return makeRes({ errors: [{ message: 'Neuron quota limit exceeded' }] }, { status: 429 });
+          return makeRes({ artifacts: [{ base64: 'QUJDRA==', seed: 7 }] });
+        },
+      });
+      const out = await engine.generateImage({ prompt: 'Calm ocean waves' });
+      assert.strictEqual(out.ok, true);
+      assert.strictEqual(out.provider, 'nvidia');
+      assert.strictEqual(out.attempts[0].provider, 'cloudflare');
+      assert.strictEqual(out.attempts[0].ok, false);
+    } finally {
+      restoreEnv(prev);
+    }
+  });
+
+  t('8. All free providers unavailable -> exact exhausted message', async () => {
+    const prev = saveEnv(ENV_KEYS);
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-acct';
+    process.env.CLOUDFLARE_API_TOKEN = 'cfut_secret_12345678';
+    process.env.NVIDIA_API_KEY = 'nvapi-secret-1234567890';
+    try {
+      const engine = createImageEngine({
+        fetch: async () => makeRes({ message: 'Temporarily overloaded' }, { status: 503 }),
+      });
+      const out = await engine.generateImage({ prompt: 'Starry desert sky' });
+      assert.strictEqual(out.ok, false);
+      assert.strictEqual(out.statusCode, 503);
+      assert.strictEqual(out.error, EXHAUSTED_MESSAGE);
+      assert.strictEqual(out.freeOnlyEnforced, true);
+    } finally {
+      restoreEnv(prev);
+    }
+  });
+
+  t('9. Secret scrubbing removes Cloudflare & NVIDIA keys from error output', async () => {
+    const prev = saveEnv(ENV_KEYS);
+    process.env.CLOUDFLARE_API_TOKEN = 'cfut_supersecret_xyz12345';
+    process.env.NVIDIA_API_KEY = 'nvapi-supersecret-9876543210';
+    try {
+      const scrubbed = scrubSecrets('Auth failed for Bearer cfut_supersecret_xyz12345 and nvapi-supersecret-9876543210');
+      assert.ok(!scrubbed.includes('cfut_supersecret'));
+      assert.ok(!scrubbed.includes('nvapi-supersecret'));
+      assert.ok(scrubbed.includes('[REDACTED]'));
+    } finally {
+      restoreEnv(prev);
+    }
+  });
+
+  t('10. Rejects invalid reference image MIME & classifies edit ops honestly', async () => {
+    const engine = createImageEngine();
+    const bad = await engine.generateImage({ prompt: 'edit this', sourceImage: 'data:text/plain;base64,QUJD' });
+    assert.strictEqual(bad.ok, false);
+    assert.strictEqual(bad.code, 'invalid_reference_image');
+    assert.strictEqual(classifyEditOperation('remove the car from the street'), 'object_removal');
+    assert.strictEqual(classifyEditOperation('change the background to a beach'), 'background_replacement');
+    assert.strictEqual(classifyEditOperation('make it anime style'), 'style_transformation');
+    assert.strictEqual(classifyEditOperation('restore this old blurry photo'), 'restoration');
+  });
+
+  let passed = 0;
+  for (const tc of tests) {
+    try {
+      await tc.fn();
+      console.log(`PASS  ${tc.name}`);
+      passed++;
+    } catch (err) {
+      console.error(`FAIL  ${tc.name}: ${err.message}`);
+    }
+  }
+  console.log(`\nSummary: ${passed}/${tests.length} passed (${tests.length - passed} failed)`);
+  if (passed !== tests.length) process.exit(1);
+}
+
+runTests();

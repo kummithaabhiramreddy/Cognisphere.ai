@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T08:23:08.798Z",
+  "generatedAt": "2026-12-25T10:06:39.943Z",
   "liveMode": false,
   "passed": 35,
   "failed": 0,
@@ -127,7 +127,7 @@
       "category": "Response speed",
       "userInput": "100x analyze + prompt build + quality evaluation loop",
       "expectedBehavior": "Average core intelligence overhead < 5ms per turn",
-      "actualResponse": "0.15ms avg/turn (15.0ms for 100 runs)",
+      "actualResponse": "0.101ms avg/turn (10.1ms for 100 runs)",
       "status": "PASS",
       "improvementRequired": "None"
     },
