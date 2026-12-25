@@ -692,9 +692,12 @@
       ta.rows = 2;
       ta.placeholder = 'Ask CogniSphere anything...';
       ta.setAttribute('aria-label', 'Ask CogniSphere anything');
+      const getComposerMinH = () => (window.innerWidth <= 860 ? 34 : 54);
       const autoResize = () => {
+        const minH = getComposerMinH();
+        const maxH = window.innerWidth <= 860 ? 88 : 180;
         ta.style.height = 'auto';
-        ta.style.height = Math.min(180, Math.max(54, ta.scrollHeight)) + 'px';
+        ta.style.height = Math.min(maxH, Math.max(minH, ta.scrollHeight)) + 'px';
       };
       ta.addEventListener('input', () => {
         const inp = document.getElementById('askCognispherePillInput');
@@ -713,14 +716,19 @@
           const inp = document.getElementById('askCognispherePillInput');
           if (inp) inp.value = val;
           ta.value = '';
-          ta.style.height = '54px';
+          ta.style.height = `${getComposerMinH()}px`;
           document.body.classList.add('cs-is-generating');
           document.getElementById('csStopGenBtn')?.classList.add('show');
           document.getElementById('askCognispherePillSubmit')?.click();
+          dismissMobileKeyboard();
         }
       });
       ta.addEventListener('paste', handleClipboardPaste);
       composerShell.prepend(ta);
+      if (window.innerWidth <= 860) {
+        ta.setAttribute('rows', '1');
+        ta.style.height = '34px';
+      }
     }
 
     if (input && !input.dataset.csEnhanced) {
@@ -729,6 +737,7 @@
         if (e.key === 'Enter' && !e.shiftKey && input.value.trim()) {
           document.body.classList.add('cs-is-generating');
           document.getElementById('csStopGenBtn')?.classList.add('show');
+          setTimeout(dismissMobileKeyboard, 30);
         }
       }, true);
       input.addEventListener('paste', handleClipboardPaste);
@@ -748,9 +757,11 @@
             }
             inp.value = val;
             ta.value = '';
-            ta.style.height = '54px';
+            ta.style.height = `${window.innerWidth <= 860 ? 34 : 54}px`;
           }
         }
+        // Auto-close mobile virtual keyboard right after Send so answer has full screen space
+        setTimeout(dismissMobileKeyboard, 30);
       }, true);
     }
 
@@ -3366,10 +3377,86 @@
     }
   }
 
+  function dismissMobileKeyboard() {
+    if (window.innerWidth > 860) return;
+    const ta = document.getElementById('csMultilineTextarea');
+    const inp = document.getElementById('askCognispherePillInput');
+    if (ta && document.activeElement === ta) ta.blur();
+    if (inp && document.activeElement === inp) inp.blur();
+    if (document.activeElement && /^(INPUT|TEXTAREA)$/i.test(document.activeElement.tagName || '')) {
+      document.activeElement.blur();
+    }
+    document.body.classList.remove('cs-kb-open');
+    setTimeout(() => {
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+    }, 60);
+  }
+
+  function installMobileKeyboardManager() {
+    if (window.__csMobileKbInstalled) return;
+    window.__csMobileKbInstalled = true;
+    const root = document.documentElement;
+    let baselineH = window.innerHeight || 0;
+
+    const syncViewport = () => {
+      if (window.innerWidth > 860) {
+        root.style.removeProperty('--cs-vv-h');
+        root.style.removeProperty('--cs-vv-top');
+        document.body.classList.remove('cs-kb-open');
+        return;
+      }
+      const vv = window.visualViewport;
+      const vh = vv ? Math.round(vv.height) : window.innerHeight;
+      const vTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      if (!vv || vh > baselineH) baselineH = vh;
+      const activeTag = document.activeElement && document.activeElement.tagName;
+      const inputFocused = activeTag === 'TEXTAREA' || activeTag === 'INPUT';
+      const kbShrunk = (baselineH - vh) >= 110;
+      const kbOpen = kbShrunk || (inputFocused && window.innerWidth <= 860);
+
+      root.style.setProperty('--cs-vv-h', `${vh}px`);
+      root.style.setProperty('--cs-vv-top', `${vTop}px`);
+      document.body.classList.toggle('cs-kb-open', kbOpen);
+
+      if (kbOpen) {
+        if (window.scrollY !== 0) window.scrollTo(0, 0);
+        const cb = document.getElementById('cogniAiChatBody');
+        if (cb && (cb.scrollHeight - cb.scrollTop - cb.clientHeight) < 180) {
+          cb.scrollTop = cb.scrollHeight;
+        }
+      }
+    };
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewport, { passive: true });
+      window.visualViewport.addEventListener('scroll', syncViewport, { passive: true });
+    }
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 860 || window.innerHeight > baselineH) baselineH = window.innerHeight;
+      syncViewport();
+    }, { passive: true });
+    window.addEventListener('orientationchange', () => {
+      setTimeout(() => { baselineH = window.innerHeight; syncViewport(); }, 250);
+    }, { passive: true });
+    document.addEventListener('focusin', (e) => {
+      if (e.target && (e.target.id === 'csMultilineTextarea' || e.target.id === 'askCognispherePillInput')) {
+        setTimeout(syncViewport, 80);
+        setTimeout(syncViewport, 280);
+      }
+    });
+    document.addEventListener('focusout', (e) => {
+      if (e.target && (e.target.id === 'csMultilineTextarea' || e.target.id === 'askCognispherePillInput')) {
+        setTimeout(syncViewport, 120);
+      }
+    });
+    syncViewport();
+  }
+
   // Boot cleanly (loop-proof — NO aggressive MutationObserver)
   installRealActivityObserver();
   applySettings(loadSettings());
   installGlobalGuards();
+  installMobileKeyboardManager();
   bindWorkspaceEvents();
   initDragAndDrop();
   initArtifactResizer();
