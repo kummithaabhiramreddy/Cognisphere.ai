@@ -12,10 +12,13 @@
   const IDB_VERSION = 1;
   const IDB_STORE = 'images';
   const MAX_HISTORY = 48;
+  const STUDIO_STATE_KEY = 'cisStudioState_v1';
   const EXHAUSTED_MSG = 'Free image-generation capacity is temporarily unavailable. Please try again later.';
 
   let idbPromise = null;
   let metaCache = null;
+  let pendingProviderRestore = '';
+  let restoringState = false;
   let activeAbort = null;
   let activePollTimer = null;
   let activeJob = null;
@@ -33,6 +36,7 @@
     tab: 'details', // details | edit | variations
     zoom: 1,
     fitMode: true,
+    zoomPct: 100,
     editPreviewUrl: '',
     editMeta: null,
     editBusy: false,
@@ -136,6 +140,96 @@
   async function hydrateHistory() {
     historyItems = await dbGetAll();
     renderHistory();
+    return historyItems;
+  }
+
+  /* ========================================================================
+     REFRESH PERSISTENCE (Keep Image Studio + Fullscreen Workspace Open)
+     ======================================================================== */
+  function readStudioState() {
+    try {
+      const raw = localStorage.getItem(STUDIO_STATE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveStudioState(overrides = {}) {
+    if (restoringState) return;
+    try {
+      const bd = document.getElementById('cisBackdrop');
+      const isOpen = overrides.open !== undefined
+        ? Boolean(overrides.open)
+        : Boolean(bd && bd.classList.contains('open'));
+      const curItem = currentWsItem();
+      const wsOpen = isOpen && (overrides.wsOpen !== undefined ? Boolean(overrides.wsOpen) : Boolean(ws.open && curItem));
+      const next = {
+        open: isOpen,
+        wsOpen,
+        wsImageId: wsOpen ? (overrides.wsImageId !== undefined ? overrides.wsImageId : (curItem ? curItem.id : '')) : '',
+        wsTab: wsOpen ? (overrides.wsTab || ws.tab || 'details') : 'details',
+        prompt: document.getElementById('cisPrompt')?.value ?? '',
+        enhancedPrompt: document.getElementById('cisEnhancedPrompt')?.value ?? '',
+        style: document.getElementById('cisStyle')?.value ?? 'auto',
+        aspectRatio: document.getElementById('cisAspect')?.value ?? '1:1',
+        quality: document.getElementById('cisQuality')?.value ?? 'balanced',
+        count: document.getElementById('cisCount')?.value ?? '1',
+        provider: document.getElementById('cisProvider')?.value || pendingProviderRestore || 'auto',
+      };
+      localStorage.setItem(STUDIO_STATE_KEY, JSON.stringify(next));
+    } catch { /* ignore storage quota errors */ }
+  }
+
+  function applyDraftFormState(st) {
+    if (!st) return;
+    const setVal = (id, val) => {
+      const el = document.getElementById(id);
+      if (el && val !== undefined && val !== null && val !== '') el.value = String(val);
+    };
+    if (typeof st.prompt === 'string') {
+      const pEl = document.getElementById('cisPrompt');
+      if (pEl) pEl.value = st.prompt;
+    }
+    if (typeof st.enhancedPrompt === 'string' && st.enhancedPrompt.trim()) {
+      const epEl = document.getElementById('cisEnhancedPrompt');
+      const wrap = document.getElementById('cisEnhancedWrap');
+      if (epEl) epEl.value = st.enhancedPrompt;
+      if (wrap) wrap.style.display = 'flex';
+    }
+    setVal('cisStyle', st.style);
+    setVal('cisAspect', st.aspectRatio);
+    setVal('cisQuality', st.quality);
+    setVal('cisCount', st.count);
+    if (st.provider) {
+      pendingProviderRestore = String(st.provider);
+      setVal('cisProvider', st.provider);
+    }
+  }
+
+  async function restoreStudioStateIfOpen() {
+    const st = readStudioState();
+    if (!st || !st.open) return;
+    restoringState = true;
+    try {
+      ensureStudioDom();
+      applyDraftFormState(st);
+      const bd = document.getElementById('cisBackdrop');
+      if (bd) bd.classList.add('open');
+      fetchProviders();
+      const rows = await hydrateHistory();
+      if (st.wsOpen && st.wsImageId && Array.isArray(rows) && rows.length) {
+        const idx = rows.findIndex((it) => it && it.id === st.wsImageId);
+        if (idx >= 0) {
+          openWorkspace(rows, idx, st.wsTab || 'details');
+        }
+      }
+    } finally {
+      restoringState = false;
+      saveStudioState();
+    }
   }
 
   /* ========================================================================
@@ -302,7 +396,11 @@
       opts.push(`<option value="${esc(p.id)}">${esc(p.label)}${suffix}</option>`);
     }
     pSel.innerHTML = opts.join('');
-    if (Array.from(pSel.options).some((o) => o.value === prev)) pSel.value = prev;
+    const target = pendingProviderRestore || prev;
+    if (Array.from(pSel.options).some((o) => o.value === target)) {
+      pSel.value = target;
+      pendingProviderRestore = '';
+    }
   }
 
   /* ========================================================================
@@ -466,13 +564,12 @@
     wsEl.innerHTML = `
       <div class="cis-ws-topbar">
         <div class="cis-ws-top-left">
-          <button type="button" class="cis-btn xs" id="cisWsBackBtn">← Gallery</button>
           <span class="cis-ws-dims" id="cisWsDims"></span>
         </div>
         <div class="cis-ws-top-right">
-          <button type="button" class="cis-btn xs" id="cisWsZoomOutBtn" title="Zoom out">−</button>
-          <button type="button" class="cis-btn xs" id="cisWsZoomFitBtn" title="Fit to screen">Fit</button>
-          <button type="button" class="cis-btn xs" id="cisWsZoomInBtn" title="Zoom in">+</button>
+          <button type="button" class="cis-btn xs cis-zoom-btn" id="cisWsZoomOutBtn" title="Zoom out (−)" aria-label="Zoom out">−</button>
+          <button type="button" class="cis-btn xs cis-zoom-readout" id="cisWsZoomFitBtn" title="Toggle Fit / 100%">100%</button>
+          <button type="button" class="cis-btn xs cis-zoom-btn" id="cisWsZoomInBtn" title="Zoom in (+)" aria-label="Zoom in">+</button>
           <button type="button" class="cis-icon-btn" id="cisWsCloseBtn" aria-label="Close workspace">×</button>
         </div>
       </div>
@@ -501,6 +598,7 @@
     document.getElementById('cisClearEnhancedBtn').addEventListener('click', () => {
       document.getElementById('cisEnhancedPrompt').value = '';
       document.getElementById('cisEnhancedWrap').style.display = 'none';
+      saveStudioState();
     });
     document.getElementById('cisGenerateBtn').addEventListener('click', () => runGenerate());
     document.getElementById('cisRefInput').addEventListener('change', handleReferenceUpload);
@@ -511,22 +609,54 @@
       notify('Saved gallery cleared');
     });
 
-    // Fullscreen workspace topbar
-    document.getElementById('cisWsBackBtn').addEventListener('click', closeWorkspace);
+    // Persist draft form changes so refresh keeps your prompt & settings intact
+    ['cisPrompt', 'cisEnhancedPrompt', 'cisStyle', 'cisAspect', 'cisQuality', 'cisCount', 'cisProvider'].forEach((fid) => {
+      const el = document.getElementById(fid);
+      if (!el) return;
+      el.addEventListener('input', () => saveStudioState());
+      el.addEventListener('change', () => saveStudioState());
+    });
+
+    // Fullscreen workspace topbar (strict 25% steps: 25% min, 100% max — never 300%)
+    const ZOOM_STEPS = [0.25, 0.5, 0.75, 1];
+    const getCurrentScale = () => {
+      if (!ws.fitMode) return ws.zoom;
+      const imgEl = document.getElementById('cisWsMainImg');
+      if (imgEl && imgEl.naturalWidth > 0) {
+        const w = imgEl.getBoundingClientRect().width;
+        if (w > 0) return w / imgEl.naturalWidth;
+      }
+      return 1;
+    };
+    const applyZoomStep = (dir) => {
+      const cur = getCurrentScale();
+      const gap = ws.fitMode ? 0.08 : 0.02;
+      let next = cur;
+      if (dir < 0) {
+        const lower = ZOOM_STEPS.filter((s) => s < cur - gap);
+        next = lower.length ? lower[lower.length - 1] : ZOOM_STEPS[0];
+      } else {
+        const higher = ZOOM_STEPS.filter((s) => s > cur + gap);
+        next = higher.length ? higher[0] : ZOOM_STEPS[ZOOM_STEPS.length - 1];
+      }
+      ws.fitMode = false;
+      ws.zoom = next;
+      ws.zoomPct = Math.round(next * 100);
+      renderWorkspaceCanvas();
+    };
+
     document.getElementById('cisWsCloseBtn').addEventListener('click', closeWorkspace);
-    document.getElementById('cisWsZoomOutBtn').addEventListener('click', () => {
-      ws.fitMode = false;
-      ws.zoom = Math.max(0.5, Number((ws.zoom - 0.25).toFixed(2)));
-      renderWorkspaceCanvas();
-    });
-    document.getElementById('cisWsZoomInBtn').addEventListener('click', () => {
-      ws.fitMode = false;
-      ws.zoom = Math.min(3, Number((ws.zoom + 0.25).toFixed(2)));
-      renderWorkspaceCanvas();
-    });
+    document.getElementById('cisWsZoomOutBtn').addEventListener('click', () => applyZoomStep(-1));
+    document.getElementById('cisWsZoomInBtn').addEventListener('click', () => applyZoomStep(1));
     document.getElementById('cisWsZoomFitBtn').addEventListener('click', () => {
-      ws.fitMode = true;
-      ws.zoom = 1;
+      if (ws.fitMode) {
+        ws.fitMode = false;
+        ws.zoom = 1;
+        ws.zoomPct = 100;
+      } else {
+        ws.fitMode = true;
+        ws.zoom = 1;
+      }
       renderWorkspaceCanvas();
     });
 
@@ -535,6 +665,11 @@
         if (e.key === 'Escape') { closeWorkspace(); return; }
         if (e.key === 'ArrowLeft' && ws.sourceList.length > 1) { stepWorkspace(-1); return; }
         if (e.key === 'ArrowRight' && ws.sourceList.length > 1) { stepWorkspace(1); return; }
+        if (!/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
+          if (e.key === '+' || e.key === '=') { e.preventDefault(); applyZoomStep(1); return; }
+          if (e.key === '-' || e.key === '_') { e.preventDefault(); applyZoomStep(-1); return; }
+          if (e.key === '0') { e.preventDefault(); ws.fitMode = true; ws.zoom = 1; renderWorkspaceCanvas(); return; }
+        }
       } else if (e.key === 'Escape') {
         const bd = document.getElementById('cisBackdrop');
         if (bd && bd.classList.contains('open')) close();
@@ -558,6 +693,12 @@
     const host = document.getElementById('cisResultsHost');
     if (!host) return;
     if (!galleryItems.length) {
+      if (historyItems.length) {
+        host.innerHTML = '';
+        host.style.display = 'none';
+        return;
+      }
+      host.style.display = '';
       host.innerHTML = `
         <div class="cis-empty">
           <h3>Free AI Image Gallery</h3>
@@ -566,6 +707,7 @@
       `;
       return;
     }
+    host.style.display = '';
     const singleCls = galleryItems.length === 1 ? ' is-single' : '';
     host.innerHTML = `<div class="cis-gallery-grid${singleCls}">${galleryItems.map((it, i) => buildMinimalCardHtml(it, i)).join('')}</div>`;
     host.querySelectorAll('.cis-img-card').forEach((card) => {
@@ -585,8 +727,10 @@
     if (!filtered.length) {
       title.style.display = 'none';
       grid.innerHTML = '';
+      if (!galleryItems.length) renderResults();
       return;
     }
+    if (!galleryItems.length) renderResults();
     title.style.display = 'flex';
     grid.innerHTML = filtered.map((it, i) => buildMinimalCardHtml(it, i)).join('');
     grid.querySelectorAll('.cis-img-card').forEach((card) => {
@@ -620,6 +764,7 @@
     ws.retryDownload = false;
     document.getElementById('cisWsOverlay').classList.add('open');
     renderWorkspace();
+    saveStudioState();
   }
 
   function closeWorkspace() {
@@ -629,6 +774,7 @@
     document.getElementById('cisWsOverlay').classList.remove('open');
     renderResults();
     renderHistory();
+    saveStudioState({ wsOpen: false, wsImageId: '' });
   }
 
   function stepWorkspace(delta) {
@@ -642,6 +788,7 @@
     ws.statusMsg = '';
     ws.statusError = false;
     renderWorkspace();
+    saveStudioState();
   }
 
   function renderWorkspace() {
@@ -667,6 +814,38 @@
         `<button type="button" class="cis-ws-nav-arrow next" id="cisWsNextBtn" aria-label="Next image">›</button>`
       : '';
 
+    const updateZoomReadout = (imgEl) => {
+      const btn = document.getElementById('cisWsZoomFitBtn');
+      const outBtn = document.getElementById('cisWsZoomOutBtn');
+      const inBtn = document.getElementById('cisWsZoomInBtn');
+      if (!btn) return;
+      if (ws.tab === 'edit' && ws.editPreviewUrl) {
+        btn.textContent = 'Fit';
+        if (outBtn) outBtn.disabled = true;
+        if (inBtn) inBtn.disabled = true;
+        return;
+      }
+      if (ws.fitMode) {
+        let pct = 100;
+        if (imgEl && imgEl.naturalWidth > 0) {
+          const renderedW = imgEl.getBoundingClientRect().width;
+          if (renderedW > 0) pct = Math.max(1, Math.round((renderedW / imgEl.naturalWidth) * 100));
+        }
+        ws.zoomPct = pct;
+        btn.textContent = `Fit (${pct}%)`;
+        btn.title = 'Click for 100% actual size';
+        if (outBtn) outBtn.disabled = pct <= 25;
+        if (inBtn) inBtn.disabled = pct >= 100;
+      } else {
+        const pct = Math.round(ws.zoom * 100);
+        ws.zoomPct = pct;
+        btn.textContent = `${pct}%`;
+        btn.title = 'Click to fit image to screen';
+        if (outBtn) outBtn.disabled = ws.zoom <= 0.25;
+        if (inBtn) inBtn.disabled = ws.zoom >= 1;
+      }
+    };
+
     if (ws.tab === 'edit' && ws.editPreviewUrl) {
       canvas.innerHTML = `${navHtml}
         <div class="cis-compare-wrap" id="cisCompareWrap">
@@ -685,22 +864,36 @@
         document.getElementById('cisCompareAfter').style.clipPath = `inset(0 0 0 ${ws.comparePct}%)`;
         document.getElementById('cisCompareHandle').style.left = `${ws.comparePct}%`;
       });
+      updateZoomReadout(null);
     } else {
-      const stageCls = ws.fitMode ? 'cis-ws-img-stage' : 'cis-ws-img-stage is-actual';
-      const scaleStyle = ws.fitMode ? '' : `style="transform:scale(${ws.zoom});"`;
+      const stageCls = ws.fitMode ? 'cis-ws-img-stage' : 'cis-ws-img-stage is-zoomed';
+      const imgWidthStyle = (!ws.fitMode && item.width > 0)
+        ? `style="width:${Math.max(60, Math.round(item.width * ws.zoom))}px;height:auto;"`
+        : '';
       canvas.innerHTML = `${navHtml}
-        <div class="${stageCls}" ${scaleStyle}>
-          <img id="cisWsMainImg" src="${esc(item.url)}" alt="${esc(item.prompt || 'Generated image')}" />
+        <div class="${stageCls}">
+          <img id="cisWsMainImg" ${imgWidthStyle} src="${esc(item.url)}" alt="${esc(item.prompt || 'Generated image')}" />
         </div>
       `;
       const imgEl = document.getElementById('cisWsMainImg');
-      imgEl.onload = () => {
+      const syncZoomedSize = () => {
         if (imgEl.naturalWidth && (!item.width || item.width !== imgEl.naturalWidth)) {
           item.width = imgEl.naturalWidth;
           item.height = imgEl.naturalHeight;
           dimsEl.textContent = `${item.width} × ${item.height} · ${item.aspectRatio || ''} · ${inferFormat(item)}`;
         }
+        if (!ws.fitMode && imgEl.naturalWidth > 0) {
+          imgEl.style.width = `${Math.max(60, Math.round(imgEl.naturalWidth * ws.zoom))}px`;
+          imgEl.style.height = 'auto';
+        }
+        updateZoomReadout(imgEl);
       };
+      imgEl.onload = syncZoomedSize;
+      if (imgEl.complete && imgEl.naturalWidth > 0) {
+        requestAnimationFrame(syncZoomedSize);
+      } else {
+        updateZoomReadout(null);
+      }
     }
 
     document.getElementById('cisWsPrevBtn')?.addEventListener('click', () => stepWorkspace(-1));
@@ -825,13 +1018,14 @@
         ws.statusMsg = '';
         ws.statusError = false;
         renderWorkspace();
+        saveStudioState();
       });
     });
 
     panel.querySelector('#cisWsRetryDlBtn')?.addEventListener('click', () => runWsDownload(item));
     panel.querySelector('#cisWsDownloadBtn')?.addEventListener('click', () => runWsDownload(item));
-    panel.querySelector('#cisWsEditBtn')?.addEventListener('click', () => { ws.tab = 'edit'; renderWorkspace(); });
-    panel.querySelector('#cisWsVaryBtn')?.addEventListener('click', () => { ws.tab = 'variations'; renderWorkspace(); });
+    panel.querySelector('#cisWsEditBtn')?.addEventListener('click', () => { ws.tab = 'edit'; renderWorkspace(); saveStudioState(); });
+    panel.querySelector('#cisWsVaryBtn')?.addEventListener('click', () => { ws.tab = 'variations'; renderWorkspace(); saveStudioState(); });
     panel.querySelector('#cisWsRegenBtn')?.addEventListener('click', () => runWsRegenerate(item));
     panel.querySelector('#cisWsCopyBtn')?.addEventListener('click', () => runWsCopy(item));
     panel.querySelector('#cisWsShareBtn')?.addEventListener('click', () => runWsShare(item));
@@ -958,6 +1152,7 @@
     }
     ws.index = Math.min(ws.index, ws.sourceList.length - 1);
     renderWorkspace();
+    saveStudioState();
   }
 
   async function runWsRegenerate(item) {
@@ -1449,11 +1644,16 @@
       document.getElementById('cisPrompt').value = String(opts.prompt);
       if (opts.autoGenerate) setTimeout(() => runGenerate({ prompt: opts.prompt }), 120);
     }
+    saveStudioState({ open: true });
   }
 
   function close() {
     const bd = document.getElementById('cisBackdrop');
     if (bd) bd.classList.remove('open');
+    ws.open = false;
+    const wsEl = document.getElementById('cisWsOverlay');
+    if (wsEl) wsEl.classList.remove('open');
+    saveStudioState({ open: false, wsOpen: false, wsImageId: '' });
   }
 
   window.CogniImageStudio = { open, close, generate: runGenerate };
@@ -1504,10 +1704,32 @@
     }, true);
   }
 
+  let wireTimer = null;
+  function stopWireTimerIfBound() {
+    const r = document.getElementById('csImgGenRailBtn');
+    const t = document.getElementById('csGenImgToolbarBtn');
+    if (r && r.dataset.cisBound && t && t.dataset.cisBound && wireTimer) {
+      clearInterval(wireTimer);
+      wireTimer = null;
+    }
+  }
+
   window.addEventListener('DOMContentLoaded', () => {
     wireEntryButtons();
     wireNaturalLanguageTrigger();
+    restoreStudioStateIfOpen();
+    stopWireTimerIfBound();
   });
-  window.addEventListener('load', wireEntryButtons);
-  setInterval(wireEntryButtons, 1500);
+  window.addEventListener('load', () => {
+    wireEntryButtons();
+    stopWireTimerIfBound();
+  });
+  window.addEventListener('pagehide', () => {
+    const bd = document.getElementById('cisBackdrop');
+    if (bd && bd.classList.contains('open')) saveStudioState();
+  });
+  wireTimer = setInterval(() => {
+    wireEntryButtons();
+    stopWireTimerIfBound();
+  }, 1500);
 })();

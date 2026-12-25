@@ -83,7 +83,7 @@ body.cs-compact .cogni-msg.bot .cogni-msg-bubble {
 .cs-artifact-panel button:focus-visible,
 .cs-starter-card:focus-visible,
 .cs-cat-pill:focus-visible {
-  outline: 2px solid rgba(0, 230, 118, 0.7) !important;
+  outline: 2px solid rgba(245, 245, 245, 0.65) !important;
   outline-offset: 1px;
 }
 
