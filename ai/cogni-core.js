@@ -707,7 +707,8 @@
     }
 
     // 4. Classifications
-    const isCode = /```|\b(code|bug|debug|error|exception|traceback|syntax|function|method|class|loop|array|recursion|python|java|javascript|typescript|react|node\.?js|html|css|sql|database|dbms|api|regex|algorithm|program|output)\b/i.test(cleanNoMentions);
+    const codeClean = cleanNoMentions.replace(/\b(?:secret|pass|pin|zip|postal|area|country|promo|coupon|discount|access|verification|otp|invite|referral|security|dress|qr|bar|morse|color|hex)\s+code(?:\s+words?)?\b|\bcode\s+words?\b/gi, ' ');
+    const isCode = /```|\b(code|bug|debug|error|exception|traceback|syntax|function|method|class|loop|array|recursion|python|java|javascript|typescript|react|node\.?js|html|css|sql|database|dbms|api|regex|algorithm|program|output)\b/i.test(codeClean);
     const isComparison = /\b(vs\.?|versus|compare|comparison|difference between|differences between|better than)\b/i.test(cleanNoMentions);
     const isTutorial = /\b(how to|step by step|steps to|tutorial|guide me|how do i|install|setup|set up|deploy)\b/i.test(cleanNoMentions);
     const isEducational = /\b(\d+\s*-?\s*marks?|exam|syllabus|notes|line by line|in simpler?\s+(?:words|terms|english)|beginner|for students?|eli5|easy explanation|explain clearly)\b/i.test(cleanNoMentions);

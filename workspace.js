@@ -10,6 +10,10 @@
   const CHAT_SESSIONS_KEY = 'cogniChatSessionsV1';
   const META_KEY = 'cogniWorkspaceMetaV1';
   const SETTINGS_KEY = 'cogniWorkspaceSettingsV1';
+  const LAST_VIEW_KEY = 'csLastViewState_v1';
+  let currentActiveChatId = '';
+  let didAttemptViewRestore = false;
+  let isRestoringView = false;
   const BLOCKED_PORTFOLIO_PAGES = /^(?:academics|help|geargo|gramaseva|byteloop|admins|resume|certificates|ai-future|index)\.html$/i;
 
   const STARTER_CATEGORIES = [
@@ -226,31 +230,90 @@
         return;
       }
 
-      // Open external links & chat images directly inside the CogniSphere Split Workspace
-      if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
-        const link = e.target.closest('a[href]');
-        if (link && !link.hasAttribute('data-bypass-workspace') && !link.hasAttribute('download')) {
-          let rawHref = (link.getAttribute('href') || '').trim();
-          if (/^\/\//.test(rawHref)) rawHref = 'https:' + rawHref;
-          if (/^https?:\/\//i.test(rawHref)) {
-            e.preventDefault();
-            e.stopPropagation();
-            const label = (link.getAttribute('title') || link.textContent || rawHref).trim().slice(0, 64);
-            openExternalInWorkspace(rawHref, label);
-            return;
+      // Keep website/source links opening in a new browser tab; let trees, diagrams, images, maps & cards
+      // open in the full-page #cogniVisualLightbox overlay right across the entire CogniSphere page (NOT Split Workspace).
+      if (e.button === 0) {
+        const inChat = e.target.closest('#cogniAiChatBody, .cogni-ai-chat-body, .cs-modal-body, #csWritingExpandBackdrop');
+        if (inChat) {
+          const link = e.target.closest('a[href]');
+          if (link && !link.hasAttribute('download')) {
+            let rawHref = (link.getAttribute('href') || '').trim();
+            if (/^\/\//.test(rawHref)) rawHref = 'https:' + rawHref;
+            if (/^https?:\/\//i.test(rawHref)) {
+              link.setAttribute('target', '_blank');
+              link.setAttribute('rel', 'noopener noreferrer');
+              link.setAttribute('data-bypass-workspace', '1');
+              if (link.getAttribute('onclick')) {
+                e.preventDefault();
+                e.stopPropagation();
+                window.open(rawHref, '_blank', 'noopener,noreferrer');
+              }
+              return;
+            }
+          }
+
+          const tsJump = e.target.closest('.cogni-ts-jump-btn[data-jump-url]');
+          if (tsJump) {
+            const url = (tsJump.getAttribute('data-jump-url') || '').trim();
+            if (/^https?:\/\//i.test(url)) {
+              e.preventDefault();
+              e.stopPropagation();
+              window.open(url, '_blank', 'noopener,noreferrer');
+              return;
+            }
+          }
+
+          // Clicking any diagram/tree/map/design/profile/image ensures the full-page overlay is promoted to document.body
+          if (e.target.closest('.cogni-diagram-card, .cogni-map-card, .cogni-design-expand-btn, .cogni-profile-card, .cogni-visual-img-card')) {
+            setTimeout(ensureLightboxFullPage, 0);
+            setTimeout(ensureLightboxFullPage, 60);
+          }
+
+          // Design card inline SVG export button
+          const designExpBtn = e.target.closest('.cogni-design-export-btn');
+          if (designExpBtn) {
+            const dCard = designExpBtn.closest('.cogni-design-card');
+            const svgEl = dCard && dCard.querySelector('svg');
+            if (svgEl) {
+              e.preventDefault();
+              e.stopPropagation();
+              downloadSvgClean(svgEl, dCard.getAttribute('data-title') || dCard.getAttribute('data-design-type') || 'diagram');
+              return;
+            }
           }
         }
-        const img = e.target.closest('.cogni-ai-chat-body img');
-        if (img && img.src && /^(https?:|data:image\/|blob:)/i.test(img.src)) {
-          // Let native CogniVisualEngine lightbox handle gallery cards, products, profiles & diagrams (zoom, prev/next, SVG download, attribution)
-          if (img.closest('.cogni-visual-img-card, .cogni-product-card, .cogni-profile-card, .cogni-diagram-stage, #cogniVisualLightbox')) {
-            return;
-          }
-          const rect = img.getBoundingClientRect();
-          if (rect.width >= 56 || rect.height >= 56) {
+
+        // Intercept Download button inside full-page lightbox so trees, diagrams, plots & images reliably download
+        const lbOverlay = document.getElementById('cogniVisualLightbox');
+        if (lbOverlay && lbOverlay.classList.contains('open')) {
+          const dlBtn = e.target.closest('#cogniVisualLightbox [data-lb-act="dlsvg"]');
+          if (dlBtn) {
             e.preventDefault();
             e.stopPropagation();
-            openExternalInWorkspace(img.currentSrc || img.src, img.alt || 'Image preview', 'image');
+            const titleText = (lbOverlay.querySelector('.cogni-lightbox-title')?.textContent || 'diagram').trim();
+            const svgEl = lbOverlay.querySelector('.cogni-lightbox-stage svg');
+            if (svgEl) {
+              downloadSvgClean(svgEl, titleText);
+              return;
+            }
+            const imgEl = lbOverlay.querySelector('.cogni-lightbox-stage img.cogni-lb-main-img, .cogni-lightbox-stage img');
+            if (imgEl && (imgEl.currentSrc || imgEl.getAttribute('src'))) {
+              downloadImageClean(imgEl.currentSrc || imgEl.getAttribute('src'), titleText);
+              return;
+            }
+            showToast('Nothing downloadable in this view');
+            return;
+          }
+
+          // Keep lightbox full-page across Zoom / Prev / Next / tab switches
+          if (e.target.closest('#cogniVisualLightbox [data-lb-act], #cogniVisualLightbox .cogni-lb-design-tab, #cogniVisualLightbox .cogni-lb-cat-chip, #cogniVisualLightbox .cogni-lb-gal-thumb')) {
+            setTimeout(ensureLightboxFullPage, 10);
+          }
+
+          // Click outside the full-page lightbox dialog to close it
+          if (e.target === lbOverlay) {
+            lbOverlay.classList.remove('open');
+            document.body.classList.remove('cs-lightbox-docked');
             return;
           }
         }
@@ -259,6 +322,12 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        const lb = document.getElementById('cogniVisualLightbox');
+        if (lb && lb.classList.contains('open')) {
+          lb.classList.remove('open');
+          document.body.classList.remove('cs-lightbox-docked');
+          return;
+        }
         const modal = document.getElementById('csModalBackdrop');
         if (modal && modal.classList.contains('open')) {
           closeModal();
@@ -343,18 +412,84 @@
      ======================================================================== */
   function renderWelcomeCards() {
     const grid = document.getElementById('csStarterGrid');
-    const catRow = document.getElementById('csCatRow');
-    if (!grid || !catRow) return;
-    catRow.querySelectorAll('.cs-cat-pill').forEach((p) => {
-      p.classList.toggle('active', p.getAttribute('data-cat') === activeCategory);
-    });
-    const cards = STARTER_CARDS[activeCategory] || STARTER_CARDS.all;
-    grid.innerHTML = cards.map((c) => `
-      <button type="button" class="cs-starter-card" data-prompt="${escapeHtml(c.prompt)}">
-        <span class="cs-starter-title">${escapeHtml(c.title)}</span>
-        <span class="cs-starter-desc">${escapeHtml(c.desc)}</span>
-      </button>
-    `).join('');
+    if (!grid) return;
+    const wandIcon = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4V2"/><path d="M15 16v-2"/><path d="M8 9h2"/><path d="M20 9h2"/><path d="M17.8 11.8L19 13"/><path d="M15 9h0"/><path d="M17.8 6.2L19 5"/><path d="M3 21l9-9"/><path d="M12.2 6.2L11 5"/></svg>';
+    grid.innerHTML = `
+      <div class="cs-starter-card" data-prompt="Help me write a clear, accurate, step-by-step response to my next question with practical examples.">
+        <div class="cs-starter-card-copy">
+          <span class="cs-starter-title">Smart Response Assistant</span>
+          <span class="cs-starter-desc">Create instant, accurate AI replies.</span>
+        </div>
+        <button type="button" class="cs-starter-gen-btn is-primary" data-prompt="Help me write a clear, accurate, step-by-step response to my next question with practical examples.">
+          ${wandIcon}<span>Generate</span>
+        </button>
+      </div>
+      <div class="cs-starter-card" data-prompt="Research the latest verified advancements in artificial intelligence and summarize key insights with sources.">
+        <div class="cs-starter-card-copy">
+          <span class="cs-starter-title">Intelligent Research Assistant</span>
+          <span class="cs-starter-desc">Research topics and get key insights.</span>
+        </div>
+        <button type="button" class="cs-starter-gen-btn" data-prompt="Research the latest verified advancements in artificial intelligence and summarize key insights with sources.">
+          ${wandIcon}<span>Generate</span>
+        </button>
+      </div>
+    `;
+  }
+
+  let deepSearchActive = false;
+
+  async function populateHeaderModelSelect() {
+    const sel = document.getElementById('csHeaderModelSelect');
+    if (!sel) return;
+    try {
+      const r = await fetch('/api/providers', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      const providers = Array.isArray(d.providers) ? d.providers : [];
+      const configured = providers.filter((p) => p.configured && !p.adminDisabled);
+      const currentPrimary = (d.policy && d.policy.primaryProvider) || '';
+      const opts = ['<option value="">CogniSphere AI · Auto</option>'];
+      configured.forEach((p) => {
+        const shortLabel = String(p.label || p.id).replace(/\s*\(.*?\)\s*/g, '').replace(/\s+Adapter$/i, '').replace(/^Google\s+/i, '');
+        opts.push(`<option value="${escapeHtml(p.id)}" ${p.id === currentPrimary ? 'selected' : ''}>CogniSphere AI · ${escapeHtml(shortLabel)}</option>`);
+      });
+      sel.innerHTML = opts.join('');
+    } catch (e) { }
+  }
+
+  function shareCurrentConversation() {
+    const chatBody = document.getElementById('cogniAiChatBody');
+    const msgs = chatBody ? Array.from(chatBody.querySelectorAll('.cogni-msg')) : [];
+    if (!msgs.length) {
+      showToast('Start a conversation before sharing');
+      return;
+    }
+    const transcript = msgs.map((m) => {
+      const role = m.classList.contains('user') ? 'User' : 'CogniSphere AI';
+      const txt = (m.querySelector('.cogni-msg-bubble')?.innerText || '').trim();
+      return txt ? `${role}:\n${txt}` : '';
+    }).filter(Boolean).join('\n\n---\n\n');
+    if (!transcript) {
+      showToast('Nothing to copy yet');
+      return;
+    }
+    navigator.clipboard.writeText(transcript)
+      .then(() => showToast('Conversation copied to share'))
+      .catch(() => showToast('Could not copy conversation'));
+  }
+
+  function focusComposerWithText(prefill, selectEnd = true) {
+    const ta = document.getElementById('csMultilineTextarea');
+    const inp = document.getElementById('askCognispherePillInput');
+    if (ta) {
+      ta.value = prefill;
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.focus();
+      if (selectEnd) ta.setSelectionRange(ta.value.length, ta.value.length);
+    } else if (inp) {
+      inp.value = prefill;
+      inp.focus();
+    }
   }
 
   function setMultilineMode(enabled) {
@@ -373,18 +508,55 @@
     }
   }
 
+  function ensureExternalLinksOpenInNewTab() {
+    const scope = document.getElementById('cogniAiChatBody');
+    if (!scope) return;
+    scope.querySelectorAll('a[href]').forEach((a) => {
+      const href = String(a.getAttribute('href') || '').trim();
+      if (/^https?:\/\//i.test(href) || /^\/\//.test(href)) {
+        if (a.getAttribute('target') !== '_blank') a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        a.setAttribute('data-bypass-workspace', '1');
+      }
+    });
+  }
+
+  function syncHeaderChatTitle() {
+    const titleEl = document.getElementById('csAutoChatTitle');
+    if (!titleEl) return;
+    const nativeName = document.getElementById('cogniHeaderChatName');
+    const chatBody = document.getElementById('cogniAiChatBody');
+    const welcomeHero = document.getElementById('cogniWelcomeHero');
+    const isWelcome = welcomeHero && !welcomeHero.classList.contains('hidden');
+    let nextTitle = 'CogniSphere AI';
+    if (!isWelcome) {
+      const fromNative = (nativeName && nativeName.textContent || '').trim();
+      if (fromNative && !/^cognisphere/i.test(fromNative) && !/portfolio/i.test(fromNative)) {
+        nextTitle = fromNative;
+      } else if (chatBody) {
+        const firstUser = chatBody.querySelector('.cogni-msg.user .cogni-msg-bubble');
+        const txt = (firstUser && (firstUser.innerText || firstUser.textContent) || '').replace(/\s+/g, ' ').trim();
+        if (txt) nextTitle = txt.length > 54 ? txt.slice(0, 52).trim() + '…' : txt;
+      }
+    }
+    if (titleEl.textContent !== nextTitle) {
+      titleEl.textContent = nextTitle;
+      titleEl.title = nextTitle;
+    }
+  }
+
   function enhanceMountedUI() {
     forceChatboxOpen();
 
     // Ensure accessibility name/id on any unnamed CogniSphere input to eliminate DevTools warning
     const input = document.getElementById('askCognispherePillInput');
     if (input) {
-      if (input.placeholder !== 'Message CogniSphere AI...') input.placeholder = 'Message CogniSphere AI...';
+      if (input.placeholder !== 'Ask CogniSphere anything...') input.placeholder = 'Ask CogniSphere anything...';
       if (!input.getAttribute('name')) input.setAttribute('name', 'cogniPrompt');
-      if (!input.getAttribute('aria-label')) input.setAttribute('aria-label', 'Message CogniSphere AI');
+      if (!input.getAttribute('aria-label')) input.setAttribute('aria-label', 'Ask CogniSphere anything');
     }
 
-    // Header enhancements: sidebar toggle + active project badge + Workspace panel button
+    // Header enhancements: model selector dropdown (left) + Workspace / Share / Help (right)
     const header = document.getElementById('cogniAiHeader');
     if (header) {
       const titleWrap = header.querySelector('.cogni-ai-title');
@@ -395,71 +567,120 @@
         btn.className = 'cs-sidebar-open-btn';
         btn.title = 'Open sidebar';
         btn.setAttribute('aria-label', 'Open sidebar');
-        btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>';
+        btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>';
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           if (window.innerWidth <= 860) document.body.classList.add('cs-mobile-sidebar-open');
-          else document.body.classList.remove('cs-sidebar-collapsed');
+          else document.body.classList.toggle('cs-rail-mode');
         });
         titleWrap.prepend(btn);
+
+        const modelSelWrap = document.createElement('div');
+        modelSelWrap.className = 'cs-header-model-wrap';
+        modelSelWrap.innerHTML = `<span id="csAutoChatTitle" class="cs-auto-chat-title" title="CogniSphere AI">CogniSphere AI</span>`;
+        titleWrap.appendChild(modelSelWrap);
 
         const projPill = document.createElement('span');
         projPill.id = 'csHeaderProjectPill';
         projPill.className = 'cs-header-project-pill';
         titleWrap.appendChild(projPill);
+        syncHeaderChatTitle();
       }
 
       const actions = header.querySelector('.cogni-ai-actions');
       if (actions && !document.getElementById('csOpenWorkspaceBtn')) {
+        const helpHdrBtn = document.createElement('button');
+        helpHdrBtn.type = 'button';
+        helpHdrBtn.id = 'csHeaderHelpBtn';
+        helpHdrBtn.className = 'cs-header-icon-btn';
+        helpHdrBtn.title = 'Help & Diagnostics';
+        helpHdrBtn.setAttribute('aria-label', 'Help and Diagnostics');
+        helpHdrBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+        helpHdrBtn.addEventListener('click', openHelpModal);
+
+        const shareBtn = document.createElement('button');
+        shareBtn.type = 'button';
+        shareBtn.id = 'csHeaderShareBtn';
+        shareBtn.className = 'cs-header-icon-btn';
+        shareBtn.title = 'Copy conversation to share';
+        shareBtn.setAttribute('aria-label', 'Share conversation');
+        shareBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>';
+        shareBtn.addEventListener('click', shareCurrentConversation);
+
         const wsBtn = document.createElement('button');
         wsBtn.type = 'button';
         wsBtn.id = 'csOpenWorkspaceBtn';
         wsBtn.className = 'cs-header-ws-btn';
         wsBtn.title = 'Open Split Artifact Workspace';
-        wsBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg><span>Workspace</span>';
+        wsBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg><span>Workspace</span>';
         wsBtn.addEventListener('click', () => {
           if (document.body.classList.contains('cs-artifact-open')) closeArtifactPanel();
           else openEditorArtifact('Scratchpad.md', 'markdown', artifactState.content || '# Workspace Notes\n\nPaste code, draft documents, or click "Open in Workspace" on any code response.\n');
         });
+        actions.prepend(helpHdrBtn);
+        actions.prepend(shareBtn);
         actions.prepend(wsBtn);
       }
     }
 
-    // Welcome screen: categorized starter cards
+    // Welcome screen: EXACT Proxyum monochrome layout (no large floating logo, 2 starter cards, 3 quick actions)
     const welcomeHero = document.getElementById('cogniWelcomeHero');
     if (welcomeHero) {
-      const sub = welcomeHero.querySelector('.cogni-welcome-sub');
-      if (sub && /portfolio/i.test(sub.textContent || '')) {
-        sub.textContent = 'Chat, learn, code, solve math, research, analyze files & manage projects in one place';
+      const titleEl = welcomeHero.querySelector('.cogni-welcome-title');
+      if (titleEl && titleEl.textContent.trim() !== 'Welcome to CogniSphere!') {
+        titleEl.textContent = 'Welcome to CogniSphere!';
       }
-      if (!document.getElementById('csCatRow')) {
-        const catRow = document.createElement('div');
-        catRow.id = 'csCatRow';
-        catRow.className = 'cs-cat-row';
-        catRow.innerHTML = STARTER_CATEGORIES.map((c) => `
-          <button type="button" class="cs-cat-pill ${c.id === activeCategory ? 'active' : ''}" data-cat="${c.id}">${escapeHtml(c.label)}</button>
-        `).join('');
-        catRow.addEventListener('click', (e) => {
-          const pill = e.target.closest('.cs-cat-pill[data-cat]');
-          if (!pill) return;
-          activeCategory = pill.getAttribute('data-cat');
-          renderWelcomeCards();
-        });
-        welcomeHero.appendChild(catRow);
+      const sub = welcomeHero.querySelector('.cogni-welcome-sub');
+      if (sub && sub.textContent.trim() !== 'Your Intelligent AI Workspace 👋') {
+        sub.textContent = 'Your Intelligent AI Workspace 👋';
+      }
+      if (!document.getElementById('csStarterGrid')) {
+        const startersWrap = document.createElement('div');
+        startersWrap.id = 'csStartersWrap';
+        startersWrap.className = 'cs-starters-wrap';
+
+        const startersLabel = document.createElement('div');
+        startersLabel.className = 'cs-starters-label';
+        startersLabel.textContent = 'Starters';
+        startersWrap.appendChild(startersLabel);
 
         const grid = document.createElement('div');
         grid.id = 'csStarterGrid';
         grid.className = 'cs-starter-grid';
         grid.addEventListener('click', (e) => {
-          const card = e.target.closest('.cs-starter-card[data-prompt]');
-          if (card) submitPrompt(card.getAttribute('data-prompt'));
+          const btn = e.target.closest('[data-prompt]');
+          if (btn) submitPrompt(btn.getAttribute('data-prompt'));
         });
-        welcomeHero.appendChild(grid);
+        startersWrap.appendChild(grid);
+        welcomeHero.appendChild(startersWrap);
+
+        const quickRow = document.createElement('div');
+        quickRow.id = 'csQuickRow';
+        quickRow.className = 'cs-quick-row';
+        quickRow.innerHTML = `
+          <button type="button" class="cs-quick-pill" data-prompt="Research current market trends in artificial intelligence and summarize the top insights with sources.">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span>Market Trend Research</span>
+          </button>
+          <button type="button" class="cs-quick-pill" data-prompt="Generate a structured executive report comparing Python, JavaScript, and Go for modern backend development.">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+            <span>Generate Reports</span>
+          </button>
+          <button type="button" class="cs-quick-pill" data-prompt="Draw a clean binary search tree diagram using 50, 30, 70, 20, 40, 60, 80 and explain the traversal orders.">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+            <span>Create Data Visual</span>
+          </button>
+        `;
+        quickRow.addEventListener('click', (e) => {
+          const pill = e.target.closest('.cs-quick-pill[data-prompt]');
+          if (pill) submitPrompt(pill.getAttribute('data-prompt'));
+        });
+        welcomeHero.appendChild(quickRow);
         renderWelcomeCards();
       }
     }
 
-    // Composer enhancements: multiline textarea, voice button, stop button, footer hints
+    // Composer enhancements: large Proxyum rectangular composer + bottom toolbar
     const composerShell = document.querySelector('.cogni-composer-shell');
     const inputRow = document.querySelector('.ask-cognisphere-input-row.chrome-composer');
     const submitBtn = document.getElementById('askCognispherePillSubmit');
@@ -468,27 +689,33 @@
       ta.id = 'csMultilineTextarea';
       ta.className = 'cs-multiline-textarea';
       ta.name = 'cogniPromptMultiline';
-      ta.placeholder = 'Message CogniSphere AI... (Shift+Enter for new line)';
-      ta.setAttribute('aria-label', 'Multiline message input');
+      ta.rows = 2;
+      ta.placeholder = 'Ask CogniSphere anything...';
+      ta.setAttribute('aria-label', 'Ask CogniSphere anything');
+      const autoResize = () => {
+        ta.style.height = 'auto';
+        ta.style.height = Math.min(180, Math.max(54, ta.scrollHeight)) + 'px';
+      };
       ta.addEventListener('input', () => {
         const inp = document.getElementById('askCognispherePillInput');
         if (inp) inp.value = ta.value;
+        autoResize();
       });
       ta.addEventListener('keydown', (e) => {
         const settings = loadSettings();
         if (e.key === 'Enter' && !e.shiftKey && settings.enterToSend) {
           e.preventDefault();
+          let val = ta.value.trim();
+          if (!val) return;
+          if (deepSearchActive && !/^deep\s+research/i.test(val)) {
+            val = `Research with verified sources: ${val}`;
+          }
           const inp = document.getElementById('askCognispherePillInput');
-          if (inp) inp.value = ta.value;
+          if (inp) inp.value = val;
           ta.value = '';
-          setMultilineMode(false);
-          document.getElementById('askCognispherePillSubmit')?.click();
-        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-          e.preventDefault();
-          const inp = document.getElementById('askCognispherePillInput');
-          if (inp) inp.value = ta.value;
-          ta.value = '';
-          setMultilineMode(false);
+          ta.style.height = '54px';
+          document.body.classList.add('cs-is-generating');
+          document.getElementById('csStopGenBtn')?.classList.add('show');
           document.getElementById('askCognispherePillSubmit')?.click();
         }
       });
@@ -503,21 +730,73 @@
           document.body.classList.add('cs-is-generating');
           document.getElementById('csStopGenBtn')?.classList.add('show');
         }
-        if (e.key === 'Enter' && e.shiftKey) {
-          e.preventDefault();
-          e.stopPropagation();
-          setMultilineMode(true);
-          const ta = document.getElementById('csMultilineTextarea');
-          if (ta) {
-            ta.value += '\n';
-            ta.setSelectionRange(ta.value.length, ta.value.length);
-          }
-        }
       }, true);
       input.addEventListener('paste', handleClipboardPaste);
     }
 
+    // Intercept Send button click so textarea value + Deep Search mode always feed into native submit
+    if (submitBtn && !submitBtn.dataset.csTaSynced) {
+      submitBtn.dataset.csTaSynced = '1';
+      submitBtn.addEventListener('click', () => {
+        const ta = document.getElementById('csMultilineTextarea');
+        const inp = document.getElementById('askCognispherePillInput');
+        if (ta && inp) {
+          let val = ta.value.trim();
+          if (val) {
+            if (deepSearchActive && !/^deep\s+research|^research with verified/i.test(val)) {
+              val = `Research with verified sources: ${val}`;
+            }
+            inp.value = val;
+            ta.value = '';
+            ta.style.height = '54px';
+          }
+        }
+      }, true);
+    }
+
     if (inputRow && submitBtn && !document.getElementById('csVoiceBtn')) {
+      const attachPill = document.createElement('button');
+      attachPill.type = 'button';
+      attachPill.id = 'csAttachToolbarBtn';
+      attachPill.className = 'cs-tb-pill';
+      attachPill.title = 'Attach files (max 20 per message)';
+      attachPill.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span>Attach</span>';
+      attachPill.addEventListener('click', () => document.getElementById('cogniHiddenFileInput')?.click());
+
+      const deepBtn = document.createElement('button');
+      deepBtn.type = 'button';
+      deepBtn.id = 'csDeepSearchBtn';
+      deepBtn.className = 'cs-tb-pill';
+      deepBtn.title = 'Toggle Deep Search mode (verified web research)';
+      deepBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg><span>Deep Search</span>';
+      deepBtn.addEventListener('click', () => {
+        deepSearchActive = !deepSearchActive;
+        deepBtn.classList.toggle('is-active', deepSearchActive);
+        showToast(deepSearchActive ? 'Deep Search enabled for next message' : 'Deep Search turned off');
+        document.getElementById('csMultilineTextarea')?.focus();
+      });
+
+      const imgBtn = document.createElement('button');
+      imgBtn.type = 'button';
+      imgBtn.id = 'csGenImgToolbarBtn';
+      imgBtn.className = 'cs-tb-pill';
+      imgBtn.title = 'Request verified image links';
+      imgBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-4 4-2.5-2.5L3 19"/></svg><span>Generate Image</span>';
+      imgBtn.addEventListener('click', () => {
+        focusComposerWithText('Show me verified image links for ');
+      });
+
+      const plusNative = document.getElementById('cogniComposerPlusBtn');
+      if (plusNative && plusNative.nextSibling) {
+        inputRow.insertBefore(imgBtn, plusNative.nextSibling);
+        inputRow.insertBefore(deepBtn, imgBtn);
+        inputRow.insertBefore(attachPill, deepBtn);
+      } else {
+        inputRow.insertBefore(attachPill, submitBtn);
+        inputRow.insertBefore(deepBtn, submitBtn);
+        inputRow.insertBefore(imgBtn, submitBtn);
+      }
+
       const stopBtn = document.createElement('button');
       stopBtn.type = 'button';
       stopBtn.id = 'csStopGenBtn';
@@ -544,17 +823,8 @@
       }
       inputRow.insertBefore(voiceBtn, stopBtn);
 
-      const mlBtn = document.createElement('button');
-      mlBtn.type = 'button';
-      mlBtn.id = 'csMultilineToggleBtn';
-      mlBtn.className = 'cs-composer-aux-btn';
-      mlBtn.title = 'Expand multiline editor (Shift+Enter)';
-      mlBtn.setAttribute('aria-label', 'Toggle multiline input');
-      mlBtn.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
-      mlBtn.addEventListener('click', () => {
-        setMultilineMode(!document.body.classList.contains('cs-multiline-mode'));
-      });
-      inputRow.insertBefore(mlBtn, voiceBtn);
+      // Clean white Send arrow icon (matches Proxyum reference)
+      submitBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" stroke="none"><path d="M12 3l8 16-8-4-8 4z"/></svg>';
     }
 
     const sideDock = document.querySelector('.cogni-side-dock');
@@ -563,8 +833,7 @@
       foot.id = 'csComposerFooter';
       foot.className = 'cs-composer-footer';
       foot.innerHTML = `
-        <span class="cs-composer-note">CogniSphere AI can make mistakes. Verify important details.</span>
-        <span class="cs-composer-hints">Enter send · Shift+Enter newline · Esc stop</span>
+        <span class="cs-composer-note">Don't enter sensitive info. AI may generate inaccurate or incomplete responses.</span>
       `;
       sideDock.appendChild(foot);
     }
@@ -655,7 +924,6 @@
       files.forEach((f) => dt.items.add(f));
       hiddenFileInput.files = dt.files;
       hiddenFileInput.dispatchEvent(new Event('change', { bubbles: true }));
-      showToast(`Attached ${files.length} file${files.length > 1 ? 's' : ''}`);
     } catch (e) {
       trackUploadedFiles(files);
       showToast('Added to Library (use + button to attach)');
@@ -869,10 +1137,16 @@
     container.innerHTML = html;
   }
 
-  function openSessionViaNativeHistory(chatId, op) {
+  function openSessionViaNativeHistory(chatId, op, silent = false) {
     const histDrawer = document.getElementById('cogniHistoryDrawer');
     const menuPopover = document.getElementById('cogniAiMenuPopover');
     const wasOpen = Boolean(histDrawer && histDrawer.classList.contains('active'));
+    const prevVisibility = histDrawer ? histDrawer.style.visibility : '';
+    const prevPointer = histDrawer ? histDrawer.style.pointerEvents : '';
+    if (silent && histDrawer) {
+      histDrawer.style.visibility = 'hidden';
+      histDrawer.style.pointerEvents = 'none';
+    }
     if (!wasOpen) {
       document.querySelector('.cogni-menu-item[data-chat-action="history"]')?.click();
     }
@@ -885,15 +1159,156 @@
           meta.pinnedIds = meta.pinnedIds.filter((id) => id !== chatId);
           delete meta.projectMap[chatId];
           saveMeta(meta);
+          if (currentActiveChatId === chatId) {
+            currentActiveChatId = '';
+            writeLastViewState({ mode: 'welcome', chatId: '', firstUserText: '', scrollTop: 0, savedAt: Date.now() });
+          }
         } else {
+          currentActiveChatId = chatId;
+          if (!silent) {
+            writeLastViewState({ mode: 'chat', chatId, firstUserText: '', scrollTop: 0, savedAt: Date.now() });
+          }
           card.click();
         }
       }
       if (!wasOpen && histDrawer) histDrawer.classList.remove('active');
+      if (silent && histDrawer) {
+        histDrawer.style.visibility = prevVisibility;
+        histDrawer.style.pointerEvents = prevPointer;
+      }
       if (menuPopover) menuPopover.classList.remove('active');
+      if (op !== 'delete' && !silent && window.innerWidth <= 860) {
+        closeArtifactPanel();
+      }
       setTimeout(() => renderSidebarHistory(true), 80);
       closeMobileSidebar();
     }, 45);
+  }
+
+  function readLastViewState() {
+    try {
+      const raw = localStorage.getItem(LAST_VIEW_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function writeLastViewState(state) {
+    try {
+      localStorage.setItem(LAST_VIEW_KEY, JSON.stringify(state));
+    } catch (e) { /* ignore quota errors */ }
+  }
+
+  function resolveActiveChatId(chatBody) {
+    const sessions = loadSessions();
+    if (!sessions.length) return '';
+    if (currentActiveChatId && sessions.some((s) => s.id === currentActiveChatId)) {
+      return currentActiveChatId;
+    }
+    const firstUserEl = chatBody && chatBody.querySelector('.cogni-msg.user .cogni-msg-bubble');
+    const firstUserText = (firstUserEl && (firstUserEl.innerText || firstUserEl.textContent) || '').replace(/\s+/g, ' ').trim();
+    if (firstUserText) {
+      const match = sessions.find((s) => {
+        const u0 = s.turns && s.turns[0] && String(s.turns[0].user || '').replace(/\s+/g, ' ').trim();
+        return u0 && u0 === firstUserText;
+      });
+      if (match) {
+        currentActiveChatId = match.id;
+        return match.id;
+      }
+    }
+    const nativeTitle = (document.getElementById('cogniHeaderChatName')?.textContent || '').trim();
+    if (nativeTitle && !/^cognisphere/i.test(nativeTitle)) {
+      const byTitle = sessions.find((s) => String(s.title || '').trim() === nativeTitle);
+      if (byTitle) {
+        currentActiveChatId = byTitle.id;
+        return byTitle.id;
+      }
+    }
+    return '';
+  }
+
+  function saveCurrentViewState() {
+    if (isRestoringView) return;
+    const chatBody = document.getElementById('cogniAiChatBody');
+    const welcomeHero = document.getElementById('cogniWelcomeHero');
+    if (!chatBody) return;
+    const hasMsgs = Boolean(chatBody.querySelector('.cogni-msg'));
+    const isWelcome = !hasMsgs || (welcomeHero && !welcomeHero.classList.contains('hidden'));
+    if (isWelcome) return;
+    const firstUserEl = chatBody.querySelector('.cogni-msg.user .cogni-msg-bubble');
+    const firstUserText = (firstUserEl && (firstUserEl.innerText || firstUserEl.textContent) || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const chatId = resolveActiveChatId(chatBody);
+    if (!chatId && !firstUserText) return;
+    writeLastViewState({
+      mode: 'chat',
+      chatId,
+      firstUserText,
+      scrollTop: Math.max(0, Math.round(chatBody.scrollTop || 0)),
+      savedAt: Date.now()
+    });
+  }
+
+  function bindScrollPersistence() {
+    const chatBody = document.getElementById('cogniAiChatBody');
+    if (!chatBody || chatBody.dataset.csScrollPersistBound) return;
+    chatBody.dataset.csScrollPersistBound = '1';
+    let scrollTimer = null;
+    chatBody.addEventListener('scroll', () => {
+      if (isRestoringView) return;
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(saveCurrentViewState, 160);
+    }, { passive: true });
+  }
+
+  function restoreLastViewState() {
+    if (didAttemptViewRestore) return;
+    const chatBody = document.getElementById('cogniAiChatBody');
+    const histMenuBtn = document.querySelector('.cogni-menu-item[data-chat-action="history"]');
+    if (!chatBody || !histMenuBtn) return;
+    didAttemptViewRestore = true;
+
+    const saved = readLastViewState();
+    if (!saved || saved.mode !== 'chat') return;
+    if (chatBody.querySelector('.cogni-msg')) return;
+
+    const sessions = loadSessions();
+    if (!sessions.length) return;
+
+    let target = saved.chatId ? sessions.find((s) => s.id === saved.chatId) : null;
+    if (!target && saved.firstUserText) {
+      target = sessions.find((s) => {
+        const u0 = s.turns && s.turns[0] && String(s.turns[0].user || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+        return u0 && u0 === saved.firstUserText;
+      });
+    }
+    if (!target) return;
+
+    isRestoringView = true;
+    currentActiveChatId = target.id;
+    const targetScroll = Number(saved.scrollTop) || 0;
+    openSessionViaNativeHistory(target.id, 'open', true);
+
+    const applyRestoredUi = () => {
+      enhanceCodeCards();
+      enhanceDocumentCards();
+      renderActivityBars();
+      ensureLightboxFullPage();
+      ensureExternalLinksOpenInNewTab();
+      syncHeaderChatTitle();
+      renderSidebarHistory(true);
+      const cb = document.getElementById('cogniAiChatBody');
+      if (cb && targetScroll > 0) cb.scrollTop = targetScroll;
+    };
+
+    setTimeout(applyRestoredUi, 120);
+    setTimeout(() => {
+      applyRestoredUi();
+      isRestoringView = false;
+    }, 320);
   }
 
   function renameSavedChat(chatId) {
@@ -1024,10 +1439,126 @@
     document.body.classList.add('cs-artifact-open');
   }
 
+  function slugifyDownloadName(title, fallback = 'cognisphere-diagram') {
+    const clean = String(title || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+    return clean || fallback;
+  }
+
+  function downloadSvgClean(svgEl, title = 'diagram') {
+    try {
+      const clone = svgEl.cloneNode(true);
+      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+
+      const vbAttr = (clone.getAttribute('viewBox') || '').trim();
+      let vbX = 0, vbY = 0, vbW = 0, vbH = 0;
+      if (vbAttr) {
+        const parts = vbAttr.split(/[\s,]+/).map(Number);
+        if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
+          [vbX, vbY, vbW, vbH] = parts;
+        }
+      }
+      if (!vbW || !vbH) {
+        const rect = svgEl.getBoundingClientRect();
+        vbW = Math.max(Math.round(rect.width) || 800, 320);
+        vbH = Math.max(Math.round(rect.height) || 500, 240);
+        clone.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
+      }
+      clone.setAttribute('width', String(Math.round(vbW)));
+      clone.setAttribute('height', String(Math.round(vbH)));
+
+      // Add a solid dark background rect if none exists so white labels render clearly in viewers/slides
+      const firstChild = clone.firstElementChild;
+      const hasBgRect = firstChild && firstChild.tagName && firstChild.tagName.toLowerCase() === 'rect'
+        && (firstChild.getAttribute('width') === '100%' || Number(firstChild.getAttribute('width')) >= vbW * 0.9);
+      if (!hasBgRect) {
+        const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        bg.setAttribute('x', String(vbX));
+        bg.setAttribute('y', String(vbY));
+        bg.setAttribute('width', String(vbW));
+        bg.setAttribute('height', String(vbH));
+        bg.setAttribute('fill', '#0d0d0d');
+        clone.insertBefore(bg, clone.firstChild);
+      }
+
+      const xml = '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(clone);
+      const blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const filename = `${slugifyDownloadName(title, 'diagram')}.svg`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 2000);
+      showToast(`Downloaded ${filename}`);
+    } catch (err) {
+      showToast('Download failed');
+    }
+  }
+
+  async function downloadImageClean(srcUrl, title = 'image') {
+    const safeUrl = String(srcUrl || '').trim();
+    if (!safeUrl) return;
+    const extMatch = safeUrl.split(/[?#]/)[0].match(/\.(png|jpe?g|webp|gif|svg)$/i);
+    const ext = extMatch ? extMatch[1].toLowerCase().replace('jpeg', 'jpg') : 'png';
+    const filename = `${slugifyDownloadName(title, 'image')}.${ext}`;
+    try {
+      const res = await fetch(safeUrl);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 2000);
+      showToast(`Downloaded ${filename}`);
+    } catch (err) {
+      if (/^https?:\/\//i.test(safeUrl)) {
+        window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        showToast('Opened image — right-click to save');
+      } else {
+        showToast('Download failed');
+      }
+    }
+  }
+
+  function ensureLightboxFullPage() {
+    const lb = document.getElementById('cogniVisualLightbox');
+    if (!lb) return;
+    if (lb.parentElement !== document.body) {
+      document.body.appendChild(lb);
+    }
+    document.body.classList.remove('cs-lightbox-docked');
+    if (lb.classList.contains('open')) {
+      document.body.classList.remove('cs-artifact-open');
+      const dlBtn = lb.querySelector('[data-lb-act="dlsvg"]');
+      if (dlBtn) {
+        const hasDownloadable = Boolean(lb.querySelector('.cogni-lightbox-stage svg, .cogni-lightbox-stage img'));
+        dlBtn.style.display = hasDownloadable ? 'inline-flex' : 'none';
+        dlBtn.setAttribute('title', 'Download');
+        dlBtn.setAttribute('aria-label', 'Download');
+      }
+    }
+  }
+
   function openExternalInWorkspace(rawUrl, title = '', hintKind = '') {
     let safeUrl = String(rawUrl || '').trim();
     if (/^\/\//.test(safeUrl)) safeUrl = 'https:' + safeUrl;
     if (!/^(https?:\/\/|data:image\/|blob:)/i.test(safeUrl)) return;
+    // Website links open in a new browser tab; never force-open inside Split Workspace
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    return;
 
     // Close any open modal (e.g. Global Provider Catalog) or docked lightbox so the preview is clearly visible
     const modal = document.getElementById('csModalBackdrop');
@@ -2117,14 +2648,42 @@
   function bindWorkspaceEvents() {
     document.getElementById('csCollapseSidebarBtn').addEventListener('click', () => {
       if (window.innerWidth <= 860) closeMobileSidebar();
-      else document.body.classList.toggle('cs-sidebar-collapsed');
+      else document.body.classList.toggle('cs-rail-mode');
     });
+    document.getElementById('csSearchRailBtn')?.addEventListener('click', () => {
+      document.body.classList.remove('cs-rail-mode');
+      if (window.innerWidth <= 860) document.body.classList.add('cs-mobile-sidebar-open');
+      setTimeout(() => document.getElementById('csSearchChatsInput')?.focus(), 140);
+    });
+    document.getElementById('csImgGenRailBtn')?.addEventListener('click', () => {
+      closeMobileSidebar();
+      focusComposerWithText('Show me verified image links for ');
+    });
+    document.getElementById('csResearchRailBtn')?.addEventListener('click', () => {
+      closeMobileSidebar();
+      deepSearchActive = true;
+      document.getElementById('csDeepSearchBtn')?.classList.add('is-active');
+      showToast('Deep Search mode enabled');
+      document.getElementById('csMultilineTextarea')?.focus();
+    });
+    document.getElementById('csCodingRailBtn')?.addEventListener('click', () => {
+      closeMobileSidebar();
+      focusComposerWithText('Write clean code with expected output for: ');
+    });
+    document.getElementById('csRailHelpBtn')?.addEventListener('click', openHelpModal);
+    document.getElementById('csRailSettingsBtn')?.addEventListener('click', openSettingsModal);
     document.getElementById('csSidebarBackdrop').addEventListener('click', closeMobileSidebar);
     document.getElementById('csNewChatBtn').addEventListener('click', () => {
+      currentActiveChatId = '';
+      writeLastViewState({ mode: 'welcome', chatId: '', firstUserText: '', scrollTop: 0, savedAt: Date.now() });
       triggerMenuAction('new');
+      if (window.innerWidth <= 860) {
+        closeArtifactPanel();
+        closeMobileSidebar();
+      }
       setTimeout(() => {
         renderSidebarHistory(true);
-        document.getElementById('askCognispherePillInput')?.focus();
+        (document.getElementById('csMultilineTextarea') || document.getElementById('askCognispherePillInput'))?.focus();
       }, 90);
     });
 
@@ -2216,7 +2775,599 @@
     });
   }
 
+  // ========================================================================
+  // 10. REAL-TIME PROVIDER ACTIVITY + WRITING / RESEARCH / EMAIL CARDS
+  // ========================================================================
+  const realActivityRuns = [];
+  let activeActivityRun = null;
+
+  function fmtTimeShort(ts) {
+    try {
+      const d = ts ? new Date(ts) : new Date();
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function prettifyProviderName(id) {
+    const map = {
+      gemini: 'Google Gemini',
+      groq: 'Groq',
+      openrouter: 'OpenRouter',
+      mistral: 'Mistral AI',
+      nvidia: 'NVIDIA NIM',
+      zhipu: 'Z.AI (Zhipu GLM)',
+      requesty: 'Requesty',
+      openai: 'OpenAI',
+      anthropic: 'Anthropic',
+      ollama: 'Ollama (Local)',
+      ovhcloud: 'OVHcloud AI',
+      scaleway: 'Scaleway',
+    };
+    return map[String(id || '').toLowerCase()] || (id ? String(id) : 'CogniSphere AI');
+  }
+
+  function recordActivityEvent(run, label, status, detail, ts) {
+    if (!run) return;
+    run.events.push({
+      time: fmtTimeShort(ts || Date.now()),
+      label: String(label || ''),
+      status: String(status || ''),
+      detail: String(detail || ''),
+    });
+    if (run.events.length > 24) run.events.shift();
+  }
+
+  function installRealActivityObserver() {
+    if (window.__csFetchObserved || typeof window.fetch !== 'function') return;
+    window.__csFetchObserved = true;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const isChat = /\/api\/chat(?:\?|$)/i.test(url) && (!init || !init.method || String(init.method).toUpperCase() === 'POST');
+      if (!isChat) return origFetch(input, init);
+
+      let attCount = 0;
+      try {
+        const parsedBody = init && typeof init.body === 'string' ? JSON.parse(init.body) : null;
+        if (parsedBody && Array.isArray(parsedBody.attachments)) attCount = parsedBody.attachments.length;
+      } catch (e) { }
+
+      const run = {
+        id: 'act_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        startedAt: Date.now(),
+        provider: '',
+        model: '',
+        status: 'Generating response',
+        state: 'active',
+        latencyMs: 0,
+        tokens: null,
+        events: [],
+        attachedTo: false,
+      };
+      recordActivityEvent(run, 'Request', 'sent', attCount > 0 ? `Sending prompt with ${attCount} attached file${attCount > 1 ? 's' : ''}` : 'Sending prompt to AI router', run.startedAt);
+      realActivityRuns.push(run);
+      if (realActivityRuns.length > 25) realActivityRuns.shift();
+      activeActivityRun = run;
+
+      try {
+        const res = await origFetch(input, init);
+        const ctype = String((res.headers && res.headers.get('content-type')) || '').toLowerCase();
+        if (!res.ok) {
+          run.state = 'failed';
+          run.status = `HTTP ${res.status} error`;
+          run.latencyMs = Date.now() - run.startedAt;
+          recordActivityEvent(run, 'Router', 'error', `Request failed with HTTP ${res.status}`);
+          if (activeActivityRun === run) activeActivityRun = null;
+          renderActivityBars();
+          return res;
+        }
+        // Read a non-blocking clone so the primary stream is untouched
+        const clone = res.clone();
+        if (ctype.includes('text/event-stream') && clone.body && typeof clone.body.getReader === 'function') {
+          (async () => {
+            try {
+              const reader = clone.body.getReader();
+              const dec = new TextDecoder();
+              let buf = '';
+              const handleLine = (line) => {
+                const tr = line.trim();
+                if (!tr.startsWith('data:')) return;
+                const payload = tr.slice(5).trim();
+                if (!payload || payload === '[DONE]') return;
+                try {
+                  const obj = JSON.parse(payload);
+                  if (obj.type === 'provider') {
+                    if (obj.provider) run.provider = obj.provider;
+                    if (obj.model) run.model = obj.model;
+                    run.status = obj.description || obj.state || 'Processing';
+                    recordActivityEvent(run, prettifyProviderName(obj.provider || obj.label), obj.state || 'active', obj.description || '', obj.timestamp);
+                  } else if (obj.type === 'stage' && obj.description) {
+                    run.status = obj.description;
+                    recordActivityEvent(run, obj.stage || 'Stage', obj.status || 'active', obj.description, obj.timestamp);
+                  } else if (obj.type === 'stream_reset') {
+                    recordActivityEvent(run, 'Failover', 'switched', 'Switched provider and restarted stream cleanly', obj.timestamp);
+                  } else if (obj.type === 'final') {
+                    if (obj.provider) run.provider = obj.provider;
+                    if (obj.model) run.model = obj.model;
+                    run.latencyMs = Date.now() - run.startedAt;
+                    if (obj.usage && typeof obj.usage.totalTokens === 'number') run.tokens = obj.usage.totalTokens;
+                    run.state = 'completed';
+                    run.status = `Completed (${(run.latencyMs / 1000).toFixed(1)}s)`;
+                    recordActivityEvent(run, prettifyProviderName(run.provider), 'completed', `${run.model || 'model'} · ${run.latencyMs}ms${run.tokens ? ` · ${run.tokens} tokens` : ''}`, obj.timestamp);
+                    if (activeActivityRun === run) activeActivityRun = null;
+                  } else if (obj.type === 'error') {
+                    run.state = 'failed';
+                    run.status = obj.error || 'Error';
+                    run.latencyMs = Date.now() - run.startedAt;
+                    recordActivityEvent(run, 'Error', 'failed', obj.error || 'Generation failed', obj.timestamp);
+                    if (activeActivityRun === run) activeActivityRun = null;
+                  }
+                  renderActivityBars();
+                } catch (e) { }
+              };
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buf += dec.decode(value, { stream: true });
+                const parts = buf.split('\n');
+                buf = parts.pop() || '';
+                parts.forEach(handleLine);
+              }
+              if (buf) handleLine(buf);
+            } catch (e) {
+              if (activeActivityRun === run) activeActivityRun = null;
+            }
+          })();
+        } else {
+          clone.json().then((d) => {
+            if (d && d.provider) run.provider = d.provider;
+            if (d && d.model) run.model = d.model;
+            run.latencyMs = Date.now() - run.startedAt;
+            if (d && d.usage && typeof d.usage.totalTokens === 'number') run.tokens = d.usage.totalTokens;
+            run.state = 'completed';
+            run.status = `Completed (${(run.latencyMs / 1000).toFixed(1)}s)`;
+            recordActivityEvent(run, prettifyProviderName(run.provider), 'completed', `${run.model || 'model'} · ${run.latencyMs}ms`, Date.now());
+            if (activeActivityRun === run) activeActivityRun = null;
+            renderActivityBars();
+          }).catch(() => { });
+        }
+        return res;
+      } catch (err) {
+        run.state = 'failed';
+        run.status = 'Network error / cancelled';
+        run.latencyMs = Date.now() - run.startedAt;
+        recordActivityEvent(run, 'Network', 'failed', err && err.name === 'AbortError' ? 'Generation stopped' : 'Connection error');
+        if (activeActivityRun === run) activeActivityRun = null;
+        renderActivityBars();
+        throw err;
+      }
+    };
+  }
+
+  function renderActivityBars() {
+    const chatBody = document.getElementById('cogniAiChatBody');
+    if (!chatBody || !realActivityRuns.length) return;
+    const botMsgs = Array.from(chatBody.querySelectorAll('.cogni-msg.bot'));
+    if (!botMsgs.length) return;
+
+    // Bind latest unattached run to the latest bot message (live + streaming safe)
+    const latestBot = botMsgs[botMsgs.length - 1];
+    const latestRun = realActivityRuns[realActivityRuns.length - 1];
+    if (latestBot && latestRun && !latestBot.dataset.csActivityId) {
+      latestBot.dataset.csActivityId = latestRun.id;
+    }
+
+    botMsgs.forEach((msg) => {
+      const aid = msg.dataset.csActivityId;
+      if (!aid) return;
+      const run = realActivityRuns.find((r) => r.id === aid);
+      if (!run) return;
+      let bar = msg.querySelector(':scope > .cs-activity-bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'cs-activity-bar';
+        bar.innerHTML = `
+          <div class="cs-activity-head">
+            <span class="cs-activity-summary"></span>
+            <button type="button" class="cs-activity-toggle" aria-expanded="false">Activity ▾</button>
+          </div>
+          <div class="cs-activity-log" hidden></div>
+        `;
+        bar.querySelector('.cs-activity-toggle').addEventListener('click', (e) => {
+          const btn = e.currentTarget;
+          const logEl = bar.querySelector('.cs-activity-log');
+          const willOpen = logEl.hasAttribute('hidden');
+          if (willOpen) logEl.removeAttribute('hidden');
+          else logEl.setAttribute('hidden', '');
+          btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+          btn.textContent = willOpen ? 'Activity ▴' : 'Activity ▾';
+        });
+        msg.prepend(bar);
+      }
+      const provText = run.provider ? prettifyProviderName(run.provider) : 'CogniSphere Router';
+      const modelPart = run.model ? ` — ${run.model}` : '';
+      const summaryText = `✦ ${provText}${modelPart} — ${run.status}`;
+      const sumEl = bar.querySelector('.cs-activity-summary');
+      if (sumEl && sumEl.textContent !== summaryText) sumEl.textContent = summaryText;
+      bar.dataset.state = run.state;
+
+      const logEl = bar.querySelector('.cs-activity-log');
+      const sig = run.events.map((ev) => `${ev.time}|${ev.label}|${ev.status}|${ev.detail}`).join(';;');
+      if (logEl && logEl.dataset.sig !== sig) {
+        logEl.dataset.sig = sig;
+        logEl.innerHTML = run.events.map((ev) => `
+          <div class="cs-activity-evt">
+            <span class="cs-activity-time">${escapeHtml(ev.time)}</span>
+            <span class="cs-activity-ev-label">${escapeHtml(ev.label)}</span>
+            <span class="cs-activity-ev-detail">${escapeHtml(ev.detail || ev.status)}</span>
+          </div>
+        `).join('');
+      }
+    });
+  }
+
+  const WRITING_META_HEADING_RE = /^(?:sources(?:\s*(?:&|and)\s*references)?|references|citations|related\s+questions|suggested\s+follow-?ups?|follow-?up\s+questions|further\s+reading|next\s+steps?\s*&\s*sources)\s*:?\s*$/i;
+  const WRITING_PENCIL_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+  const WRITING_COPY_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  const WRITING_EXPAND_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+
+  function getWritingBodyEl(bubble) {
+    if (!bubble) return null;
+    const direct = bubble.querySelector('.cogni-main-body-copy');
+    if (direct) return direct;
+    return null;
+  }
+
+  function isMetaHeadingNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = node.tagName;
+    if (!/^H[1-6]$|^P$|^DIV$|^STRONG$|^B$/.test(tag)) return false;
+    const txt = (node.innerText || node.textContent || '').replace(/[#*_`]/g, '').trim();
+    if (!txt || txt.length > 64) return false;
+    if (tag === 'DIV' && node.children.length > 2) return false;
+    return WRITING_META_HEADING_RE.test(txt);
+  }
+
+  function measureContentSignals(userText, bodyEl) {
+    const q = String(userText || '').trim();
+    if (!bodyEl) return null;
+    const clone = bodyEl.cloneNode(true);
+    // Strip trailing sources/references/related sections so metadata never inflates length
+    const kids = Array.from(clone.children);
+    for (let i = 0; i < kids.length; i++) {
+      if (isMetaHeadingNode(kids[i])) {
+        for (let k = i; k < kids.length; k++) kids[k].remove();
+        break;
+      }
+    }
+    const fullText = (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
+    const totalChars = fullText.length;
+    if (!totalChars) return null;
+
+    let codeChars = 0;
+    clone.querySelectorAll('pre, .cogni-code-card, .cogni-copy-card').forEach((node) => {
+      codeChars += ((node.innerText || node.textContent || '').length);
+      node.remove();
+    });
+    const proseText = (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
+    const words = proseText ? proseText.split(/\s+/).filter(Boolean).length : 0;
+
+    let headings = bodyEl.querySelectorAll('h1, h2, h3, h4').length;
+    if (headings < 2) {
+      // CogniSphere Markdown renderer sometimes renders headings as bold div/p lines
+      const headingLikes = Array.from(clone.querySelectorAll('div, p')).filter((el) => {
+        if (el.querySelector('p, div, ul, ol, table')) return false;
+        const t = (el.innerText || el.textContent || '').trim();
+        if (!t || t.length > 90 || t.length < 4) return false;
+        const fw = (el.getAttribute('style') || '');
+        const hasBoldTag = el.children.length === 1 && (el.children[0].tagName === 'STRONG' || el.children[0].tagName === 'B');
+        return (/font-weight\s*:\s*(?:700|600|bold)/i.test(fw) || hasBoldTag) && !/[.!?]$/.test(t);
+      });
+      headings = Math.max(headings, headingLikes.length);
+    }
+
+    const listItems = clone.querySelectorAll('li').length;
+    const paragraphs = Array.from(clone.querySelectorAll('p, div')).filter((el) => {
+      if (el.children.length > 3 || el.querySelector('div, ul, ol, table, pre')) return false;
+      const t = (el.innerText || el.textContent || '').trim();
+      return t.length >= 65 && !WRITING_META_HEADING_RE.test(t);
+    }).length;
+    const numberedSteps = (proseText.match(/(?:^|\s)\d+[.)]\s+[A-Z]/g) || []).length;
+    const codeRatio = totalChars > 0 ? (codeChars / totalChars) : 0;
+
+    return {
+      q,
+      proseText,
+      totalChars,
+      words,
+      headings,
+      listItems: Math.max(listItems, numberedSteps),
+      paragraphs,
+      codeRatio
+    };
+  }
+
+  function shouldUseWritingCard(userText, bodyEl) {
+    const s = measureContentSignals(userText, bodyEl);
+    if (!s) return false;
+    if (/verification status:\s*live verification/i.test(s.proseText)) return false;
+
+    // Exclude pure short greetings, tiny definitions, or single-sentence answers
+    const qLower = s.q.toLowerCase();
+    const isEmailDraft = (
+      /\b(write|draft|compose|reply|polish|edit|rewrite)\b[\s\S]{0,40}\b(e-?mail|mail|cold email|follow-?up email)\b/i.test(qLower) ||
+      (/\bsubject\s*:/i.test(s.proseText) && (/\b(dear|hi|hello)\b/i.test(s.proseText) || /\b(regards|sincerely|best wishes|best,)\b/i.test(s.proseText)))
+    );
+    if (isEmailDraft && s.words >= 45) return true;
+
+    if (s.words < 95) return false;
+
+    const asksLongForm = /\b(write|draft|compose|create|explain|describe|teach|outline|prepare|generate)\b[\s\S]{0,60}\b(article|essay|blog|report|guide|tutorial|step-by-step|documentation|handbook|manual|detailed|in-depth|comprehensive|complete|thorough|letter|proposal|speech|story|policy|overview|walkthrough|whitepaper|case study|lesson|\d{3,4}[-\s]?word)\b/i.test(qLower);
+
+    // Exclude short/medium code-snippet requests (even when Gemini adds Sample Output + How it works)
+    const isCodeSnippetReq = /\b(write|create|build|generate|implement|show|give)\b[\s\S]{0,40}\b(code|program|script|function|method|class|query|sql|snippet|regex|one-liner|syntax|loop)\b/i.test(qLower);
+    if (isCodeSnippetReq && !asksLongForm) {
+      if (s.words < 240 || s.codeRatio >= 0.45 || s.headings < 3) return false;
+    }
+    if (s.codeRatio > 0.50 && s.words < 180) return false;
+
+    // Exclude link-lookup / quick URL answers even if slightly verbose
+    if (/\b(official\s+(?:website|docs|documentation)\s+link|give me (?:the )?(?:url|link)|show me .* images?)\b/i.test(qLower) && s.words < 180) {
+      return false;
+    }
+
+    // Intelligent long-form content detection:
+    // 1. Structured long-form articles, essays, reports, guides, tutorials, documentation, explanations
+    if (s.words >= 150 && (s.headings >= 2 || s.listItems >= 4 || s.paragraphs >= 3)) {
+      return true;
+    }
+
+    // 2. Explicit long-form writing / tutorial / guide / report / explanation request with substantive output
+    if (asksLongForm && s.words >= 100 && (s.headings >= 1 || s.paragraphs >= 2 || s.listItems >= 3)) {
+      return true;
+    }
+
+    // 3. Lengthy descriptive prose (even without markdown headings)
+    if (s.words >= 220 && s.codeRatio < 0.55) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function detachTrailingMetaFromWritingBody(bodyEl, card) {
+    if (!bodyEl || !card || !card.parentNode) return;
+    const kids = Array.from(bodyEl.children);
+    let splitIdx = -1;
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (isMetaHeadingNode(el)) {
+        // Ignore a section heading near the very top (only detach trailing meta blocks in latter ~65%)
+        if (i >= Math.max(1, Math.floor(kids.length * 0.35))) {
+          splitIdx = i;
+          break;
+        }
+      }
+    }
+    if (splitIdx === -1) return;
+
+    let detached = card.nextElementSibling;
+    if (!detached || !detached.classList.contains('cs-writing-detached-meta')) {
+      detached = document.createElement('div');
+      detached.className = 'cs-writing-detached-meta';
+      card.parentNode.insertBefore(detached, card.nextSibling);
+    }
+    for (let k = splitIdx; k < kids.length; k++) {
+      detached.appendChild(kids[k]);
+    }
+  }
+
+  function reattachDetachedMeta(bodyEl, card) {
+    if (!bodyEl || !card) return;
+    const next = card.nextElementSibling;
+    if (next && next.classList.contains('cs-writing-detached-meta')) {
+      while (next.firstChild) {
+        bodyEl.appendChild(next.firstChild);
+      }
+      next.remove();
+    }
+  }
+
+  function getWritingCardCleanText(bodyEl) {
+    if (!bodyEl) return '';
+    const clone = bodyEl.cloneNode(true);
+    clone.querySelectorAll('.cs-doc-toolbar, .cogni-bot-actions-bar, .cogni-copy-raw-src, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"], .cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit, .cogni-copy-card-header').forEach((el) => el.remove());
+    return (clone.innerText || clone.textContent || '')
+      .replace(/\s+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function getWritingCardCleanHtml(bodyEl) {
+    if (!bodyEl) return '';
+    const clone = bodyEl.cloneNode(true);
+    clone.querySelectorAll('.cs-doc-toolbar, .cogni-bot-actions-bar, .cogni-copy-raw-src, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"], .cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit').forEach((el) => el.remove());
+    return clone.innerHTML;
+  }
+
+  function buildWritingToolbarInnerHtml(label) {
+    return `
+      <span class="cs-doc-type">${WRITING_PENCIL_SVG}<span>${escapeHtml(label)}</span></span>
+      <div class="cs-doc-tools">
+        <button type="button" class="cs-doc-icon-btn" data-doc-act="copy" title="Copy" aria-label="Copy">
+          ${WRITING_COPY_SVG}
+        </button>
+        <button type="button" class="cs-doc-icon-btn" data-doc-act="expand" title="Expand" aria-label="Expand">
+          ${WRITING_EXPAND_SVG}
+        </button>
+      </div>
+    `;
+  }
+
+  function openExpandedWritingView(label, bodyHtml, plainText) {
+    const existing = document.getElementById('csWritingExpandBackdrop');
+    if (existing) existing.remove();
+    const bd = document.createElement('div');
+    bd.id = 'csWritingExpandBackdrop';
+    bd.className = 'cs-writing-expand-backdrop';
+    bd.setAttribute('role', 'dialog');
+    bd.setAttribute('aria-modal', 'true');
+    bd.setAttribute('aria-label', label);
+    bd.innerHTML = `
+      <div class="cs-writing-expand-sheet">
+        <div class="cs-doc-toolbar cs-writing-expand-toolbar">
+          <span class="cs-doc-type">${WRITING_PENCIL_SVG}<span>${escapeHtml(label)}</span></span>
+          <div class="cs-doc-tools">
+            <button type="button" class="cs-doc-icon-btn" data-exp-act="copy" title="Copy" aria-label="Copy">
+              ${WRITING_COPY_SVG}
+            </button>
+            <button type="button" class="cs-doc-icon-btn" data-exp-act="close" title="Close" aria-label="Close">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="cs-writing-expand-body cs-writing-card-body">${bodyHtml}</div>
+      </div>
+    `;
+    const onEsc = (e) => {
+      if (e.key === 'Escape') closeExp();
+    };
+    const closeExp = () => {
+      bd.remove();
+      document.removeEventListener('keydown', onEsc);
+    };
+    bd.addEventListener('click', (e) => { if (e.target === bd) closeExp(); });
+    bd.querySelector('[data-exp-act="close"]').addEventListener('click', closeExp);
+    bd.querySelector('[data-exp-act="copy"]').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(plainText);
+        showToast('Copied');
+      } catch (err) {
+        showToast('Copy failed');
+      }
+    });
+    document.addEventListener('keydown', onEsc);
+    document.body.appendChild(bd);
+  }
+
+  function wrapBodyInWritingCard(msg, bubble, bodyEl) {
+    // Clean any legacy bubble-level card wrapper so sources/follow-ups/footer stay strictly outside
+    bubble.classList.remove('cs-doc-card');
+    delete bubble.dataset.docKind;
+    bubble.querySelector(':scope > .cs-doc-toolbar')?.remove();
+
+    let card = bodyEl.closest('.cs-writing-card');
+    if (card && bubble.contains(card)) {
+      msg.classList.add('has-writing-card');
+      detachTrailingMetaFromWritingBody(bodyEl, card);
+      return card;
+    }
+
+    card = document.createElement('div');
+    card.className = 'cs-writing-card';
+    card.dataset.csWritingCard = '1';
+
+    const tb = document.createElement('div');
+    tb.className = 'cs-doc-toolbar';
+    tb.innerHTML = buildWritingToolbarInnerHtml('Writing');
+
+    const inner = document.createElement('div');
+    inner.className = 'cs-writing-card-body';
+
+    bodyEl.parentNode.insertBefore(card, bodyEl);
+    inner.appendChild(bodyEl);
+    card.appendChild(tb);
+    card.appendChild(inner);
+
+    msg.classList.add('has-writing-card');
+    detachTrailingMetaFromWritingBody(bodyEl, card);
+    return card;
+  }
+
+  function unwrapWritingCard(msg, bubble) {
+    bubble.classList.remove('cs-doc-card');
+    delete bubble.dataset.docKind;
+    bubble.querySelector(':scope > .cs-doc-toolbar')?.remove();
+    bubble.querySelectorAll('.cs-writing-card').forEach((card) => {
+      const bodyEl = card.querySelector('.cogni-main-body-copy');
+      if (bodyEl && card.parentNode) {
+        reattachDetachedMeta(bodyEl, card);
+        card.parentNode.insertBefore(bodyEl, card);
+      }
+      card.remove();
+    });
+    msg.classList.remove('has-writing-card', 'has-doc-card');
+  }
+
+  function enhanceDocumentCards() {
+    const chatBody = document.getElementById('cogniAiChatBody');
+    if (!chatBody) return;
+    const allMsgs = Array.from(chatBody.querySelectorAll('.cogni-msg'));
+    allMsgs.forEach((msg, idx) => {
+      if (!msg.classList.contains('bot')) return;
+      const bubble = msg.querySelector('.cogni-msg-bubble');
+      if (!bubble) return;
+
+      // Always remove legacy bubble-level card so metadata is NEVER boxed inside Writing Card
+      bubble.classList.remove('cs-doc-card');
+      delete bubble.dataset.docKind;
+      bubble.querySelector(':scope > .cs-doc-toolbar')?.remove();
+
+      const bodyEl = getWritingBodyEl(bubble);
+      if (!bodyEl) {
+        msg.classList.remove('has-writing-card', 'has-doc-card');
+        return;
+      }
+
+      // Prevent mid-stream Writing Card flicker: wait until message finishes (footer added)
+      const isComplete = Boolean(bubble.querySelector('.cogni-bot-actions-bar'));
+      if (!isComplete) return;
+
+      let userText = '';
+      for (let j = idx - 1; j >= 0; j--) {
+        if (allMsgs[j].classList.contains('user')) {
+          userText = (allMsgs[j].querySelector('.cogni-msg-bubble')?.innerText || '').trim();
+          break;
+        }
+      }
+
+      if (!shouldUseWritingCard(userText, bodyEl)) {
+        unwrapWritingCard(msg, bubble);
+        return;
+      }
+
+      wrapBodyInWritingCard(msg, bubble, bodyEl);
+    });
+
+    // Single capture-phase delegate handles icon-only Copy & Expand cleanly across streaming DOM swaps
+    if (!chatBody.dataset.csDocDelegated) {
+      chatBody.dataset.csDocDelegated = '1';
+      chatBody.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.cs-writing-card [data-doc-act]');
+        if (!btn) return;
+        const card = btn.closest('.cs-writing-card');
+        const bodyEl = card && card.querySelector('.cogni-main-body-copy');
+        if (!card || !bodyEl) return;
+        e.stopPropagation();
+        const act = btn.getAttribute('data-doc-act');
+        if (act === 'copy') {
+          try {
+            await navigator.clipboard.writeText(getWritingCardCleanText(bodyEl));
+            showToast('Copied');
+          } catch (err) {
+            showToast('Copy failed');
+          }
+        } else if (act === 'expand') {
+          openExpandedWritingView('Writing', getWritingCardCleanHtml(bodyEl), getWritingCardCleanText(bodyEl));
+        }
+      }, true);
+    }
+  }
+
   // Boot cleanly (loop-proof — NO aggressive MutationObserver)
+  installRealActivityObserver();
   applySettings(loadSettings());
   installGlobalGuards();
   bindWorkspaceEvents();
@@ -2255,6 +3406,13 @@
     enhanceMountedUI();
     renderSidebarHistory();
     enhanceCodeCards();
+    enhanceDocumentCards();
+    renderActivityBars();
+    ensureLightboxFullPage();
+    ensureExternalLinksOpenInNewTab();
+    bindScrollPersistence();
+    restoreLastViewState();
+    syncHeaderChatTitle();
     replaceLegacyChatImagesWithLinks();
     syncExternalTabState();
     syncStopButton();
@@ -2295,14 +3453,24 @@
     }
   }
 
+  window.addEventListener('beforeunload', saveCurrentViewState);
+  window.addEventListener('pagehide', saveCurrentViewState);
+
   document.addEventListener('click', () => {
     setTimeout(() => {
       syncExternalTabState();
       renderSidebarHistory();
       enhanceCodeCards();
+      enhanceDocumentCards();
+      renderActivityBars();
+      ensureLightboxFullPage();
+      ensureExternalLinksOpenInNewTab();
+      bindScrollPersistence();
+      syncHeaderChatTitle();
       replaceLegacyChatImagesWithLinks();
       syncStopButton();
       scrubPortfolioUiLabels();
+      saveCurrentViewState();
     }, 180);
   });
 
@@ -2311,7 +3479,14 @@
     syncExternalTabState();
     renderSidebarHistory();
     enhanceCodeCards();
+    enhanceDocumentCards();
+    renderActivityBars();
+    ensureLightboxFullPage();
+    ensureExternalLinksOpenInNewTab();
+    bindScrollPersistence();
+    syncHeaderChatTitle();
     syncStopButton();
     scrubPortfolioUiLabels();
+    saveCurrentViewState();
   }, 1200);
 })();

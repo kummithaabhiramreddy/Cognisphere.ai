@@ -126,12 +126,16 @@ function createGeminiAdapter(opts = {}) {
       const contents = messages.map((m, idx) => {
         const parts = [{ text: m.content }];
         if (idx === messages.length - 1 && m.role !== 'assistant' && attachments.length) {
-          attachments.forEach((att) => {
-            if (att.textContent) {
-              parts.push({ text: `\n[Attached ${att.kind} "${att.name}"]:\n${String(att.textContent).slice(0, 6000)}` });
-            }
+          attachments.forEach((att, attIdx) => {
             const parsed = parseDataUrlParts(att.dataUrl);
-            if (parsed && (/^image\//.test(parsed.mimeType) || parsed.mimeType === 'application/pdf')) {
+            const hasInline = Boolean(parsed && (/^image\//.test(parsed.mimeType) || parsed.mimeType === 'application/pdf'));
+            const header = `\n[Attached file ${attIdx + 1}/${attachments.length}: ${att.kind} "${att.name}"]`;
+            if (att.textContent) {
+              parts.push({ text: `${header}:\n${String(att.textContent).slice(0, 6000)}` });
+            } else if (hasInline) {
+              parts.push({ text: header });
+            }
+            if (hasInline) {
               parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
             }
           });
@@ -147,7 +151,8 @@ function createGeminiAdapter(opts = {}) {
         ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`
         : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-      const sig = linkTimeoutSignal(timeoutMs || CHAT_TIMEOUT, signal);
+      const gemTimeout = timeoutMs || (attachments.length > 4 ? Math.max(CHAT_TIMEOUT, 45000) : CHAT_TIMEOUT);
+      const sig = linkTimeoutSignal(gemTimeout, signal);
       try {
         const r = await getFetch()(endpoint, {
           method: 'POST',
@@ -356,7 +361,8 @@ function createOpenAICompatibleAdapter(spec = {}) {
         if (id === 'openai') bodyObj.stream_options = { include_usage: true };
       }
 
-      const sig = linkTimeoutSignal(timeoutMs || CHAT_TIMEOUT, signal);
+      const gemTimeout = timeoutMs || (attachments.length > 4 ? Math.max(CHAT_TIMEOUT, 45000) : CHAT_TIMEOUT);
+      const sig = linkTimeoutSignal(gemTimeout, signal);
       try {
         const r = await getFetch()(`${base}/chat/completions`, {
           method: 'POST',
@@ -490,7 +496,8 @@ const adapterList = [
         });
         return { role, content };
       });
-      const sig = linkTimeoutSignal(timeoutMs || CHAT_TIMEOUT, signal);
+      const gemTimeout = timeoutMs || (attachments.length > 4 ? Math.max(CHAT_TIMEOUT, 45000) : CHAT_TIMEOUT);
+      const sig = linkTimeoutSignal(gemTimeout, signal);
       try {
         const r = await fetch('https://api.anthropic.com/v1/messages', {
           method: 'POST',
@@ -559,7 +566,8 @@ const adapterList = [
     async ask({ system, messages, signal = null, timeoutMs = null }) {
       const base = String(process.env.OLLAMA_URL || '').trim().replace(/\/+$/, '');
       const model = this.getModel();
-      const sig = linkTimeoutSignal(timeoutMs || CHAT_TIMEOUT, signal);
+      const gemTimeout = timeoutMs || (attachments.length > 4 ? Math.max(CHAT_TIMEOUT, 45000) : CHAT_TIMEOUT);
+      const sig = linkTimeoutSignal(gemTimeout, signal);
       try {
         const r = await fetch(`${base}/api/chat`, {
           method: 'POST',
@@ -745,18 +753,24 @@ module.exports = async (req, res) => {
   if (typeof system !== 'string' || !Array.isArray(messages) || !messages.length || messages.length > 24) {
     return res.status(400).json({ error: 'bad request' });
   }
-  const cleanAttachments = Array.isArray(attachments)
-    ? attachments.slice(0, 4).map((a) => {
-        const rawTxt = String(a && a.textContent ? a.textContent : '').slice(0, 6000);
-        const safeTxt = rawTxt ? CogniCore.sanitizeUntrustedContent(rawTxt, a?.name || 'attachment').text : '';
-        return {
-          name: String(a && a.name ? a.name : 'file').slice(0, 120),
-          kind: String(a && a.kind ? a.kind : 'file').slice(0, 20),
-          textContent: safeTxt,
-          dataUrl: String(a && a.dataUrl ? a.dataUrl : '').slice(0, 900000),
-        };
-      })
-    : [];
+  if (Array.isArray(attachments) && attachments.length > 20) {
+    return res.status(400).json({
+      error: 'too_many_attachments',
+      message: 'Maximum 20 files can be attached per message. Please send up to 20 first, then attach the remaining files in your next message.',
+    });
+  }
+  const rawAtts = Array.isArray(attachments) ? attachments.slice(0, 20) : [];
+  const perFileTextCap = rawAtts.length > 6 ? 2500 : 6000;
+  const cleanAttachments = rawAtts.map((a) => {
+    const rawTxt = String(a && a.textContent ? a.textContent : '').slice(0, perFileTextCap);
+    const safeTxt = rawTxt ? CogniCore.sanitizeUntrustedContent(rawTxt, a?.name || 'attachment').text : '';
+    return {
+      name: String(a && a.name ? a.name : 'file').slice(0, 120),
+      kind: String(a && a.kind ? a.kind : 'file').slice(0, 20),
+      textContent: safeTxt,
+      dataUrl: String(a && a.dataUrl ? a.dataUrl : '').slice(0, 900000),
+    };
+  });
   const clean = messages.map((m) => ({
     role: m.role === 'assistant' ? 'assistant' : 'user',
     content: CogniCore.redactSecrets(String(m.content || '').slice(0, 4000)).text,

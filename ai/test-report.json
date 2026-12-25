@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-24T16:08:33.952Z",
+  "generatedAt": "2026-12-25T08:23:08.798Z",
   "liveMode": false,
   "passed": 35,
   "failed": 0,
@@ -127,7 +127,7 @@
       "category": "Response speed",
       "userInput": "100x analyze + prompt build + quality evaluation loop",
       "expectedBehavior": "Average core intelligence overhead < 5ms per turn",
-      "actualResponse": "0.099ms avg/turn (9.9ms for 100 runs)",
+      "actualResponse": "0.15ms avg/turn (15.0ms for 100 runs)",
       "status": "PASS",
       "improvementRequired": "None"
     },
@@ -262,7 +262,7 @@
       "category": "Advanced multi-layer memory, personalization & isolation (Upgrade 03)",
       "userInput": "15 Acceptance Tests: prefs | React+Node proj | multi-proj | conflict | decisions | GK iso | delete | user A/B SQLite 403 | DB fail | dedup | stale research | temp turn",
       "expectedBehavior": "All 15 memory rules, SQLite backend user isolation, secret/injection blocks, and graceful DB fallback pass",
-      "actualResponse": "pref=beginner, multiProj=true, conflict=true, bobIso=true, sqlite403=403, stale=53d",
+      "actualResponse": "pref=beginner, multiProj=true, conflict=true, bobIso=true, sqlite403=403, stale=54d",
       "status": "PASS",
       "improvementRequired": "None"
     },

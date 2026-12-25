@@ -1006,8 +1006,8 @@
     // Unified Split Workspace routing for all external URLs (desktop & mobile)
     const cleanTarget = String(targetUrl).trim();
     if (/^blob:/i.test(cleanTarget)) return false;
-    if (typeof window.openExternalInWorkspace === 'function' && /^https?:\/\//i.test(cleanTarget)) {
-      window.openExternalInWorkspace(cleanTarget);
+    if (/^https?:\/\//i.test(cleanTarget)) {
+      window.open(cleanTarget, '_blank', 'noopener,noreferrer');
       return true;
     }
     CogniSplitChrome.ensureShell();
@@ -3854,8 +3854,18 @@
 
     if (hiddenFileInput) {
       hiddenFileInput.addEventListener('change', (e) => {
-        const files = Array.from(e.target.files || []);
-        if (!files.length) return;
+        const incoming = Array.from(e.target.files || []);
+        if (!incoming.length) return;
+        const MAX_FILES_PER_MSG = 20;
+        const currentCount = Array.isArray(window.cogniAttachedFiles) ? window.cogniAttachedFiles.length : 0;
+        const remainingSlots = Math.max(0, MAX_FILES_PER_MSG - currentCount);
+        if (remainingSlots <= 0) {
+          try { e.target.value = ''; } catch (err) { }
+          showCogniToast('Limit reached (20/20 files). Send this message first, then attach more files in your next chat.');
+          return;
+        }
+        const files = incoming.slice(0, remainingSlots);
+        const skippedCount = incoming.length - files.length;
         let errNotice = '';
         files.forEach(file => {
           const kind = detectFileKind(file);
@@ -4103,7 +4113,12 @@
         renderAttachedTabs();
         if (mentionPopup) mentionPopup.classList.remove('active');
         if (browserAllPopup) browserAllPopup.classList.remove('active');
-        if (!errNotice) showCogniToast(`Attached ${files.length} ${files.length === 1 ? 'file' : 'files'}`);
+        try { e.target.value = ''; } catch (err) { }
+        if (skippedCount > 0) {
+          showCogniToast(`Attached ${files.length} file${files.length === 1 ? '' : 's'} (limit 20/20). Skipped ${skippedCount} — send these first, then attach the rest in your next chat.`);
+        } else if (!errNotice) {
+          showCogniToast(`Attached ${files.length} ${files.length === 1 ? 'file' : 'files'} (${currentCount + files.length}/${MAX_FILES_PER_MSG})`);
+        }
         input.focus();
       });
     }
@@ -8840,7 +8855,7 @@
             const safeHref = escapeHTML(href);
             const title = escapeHTML(String(img.title || 'View image').slice(0, 90));
             const srcNote = img.source ? ` <span style="color:#64748b;font-size:11.5px;">(${escapeHTML(img.source)})</span>` : '';
-            return `<div style="margin-bottom:4px;display:flex;align-items:flex-start;gap:7px;"><span style="color:#00e676;flex-shrink:0;">•</span><span><a href="${safeHref}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image: ${title} ↗</a>${srcNote}</span></div>`;
+            return `<div style="margin-bottom:4px;display:flex;align-items:flex-start;gap:7px;"><span style="color:#00e676;flex-shrink:0;">•</span><span><a href="${safeHref}" rel="noopener noreferrer" style="color:#E5E5E5;text-decoration:underline;text-decoration-color:#999999;">View image: ${title} ↗</a>${srcNote}</span></div>`;
           }).filter(Boolean).join('');
           if (!rows) return '';
           return `<div class="cogni-image-links-block" style="margin:8px 0 6px;padding:8px 10px;border-left:2px solid rgba(56,189,248,0.45);background:rgba(56,189,248,0.05);border-radius:0 8px 8px 0;"><div style="font-size:12px;font-weight:600;color:#cbd5e1;margin-bottom:5px;">Verified image links (click to open):</div>${rows}</div>`;
@@ -10729,7 +10744,7 @@
       const CogniMultiBrain = {
         formatAnswerHtml(title, bullets, relatedPages = [], prefixHtml = '') {
           const bulletsHtml = bullets
-            .map(b => `<div style="margin-bottom:7px;display:flex;align-items:flex-start;gap:8px;"><span style="color:#00e676;flex-shrink:0;font-weight:bold;">•</span><span style="color:#e8eaed;font-size:13px;line-height:1.55;">${b}</span></div>`)
+            .map(b => `<div style="margin-bottom:7px;display:flex;align-items:flex-start;gap:8px;"><span style="color:#D0D0D0;flex-shrink:0;font-weight:bold;">•</span><span style="color:#e8eaed;font-size:13px;line-height:1.55;">${b}</span></div>`)
             .join('');
           const linksHtml = relatedPages.length
             ? `<div class="cogni-ref-links" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid rgba(255,255,255,0.08);padding-top:10px;margin-top:8px;font-size:12px;">
@@ -11094,10 +11109,10 @@
           const splitCells = row => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
           const inlineMd = s => escapeHTML(s)
             .replace(/&lt;br\s*\/?&gt;/gi, '<br>')
-            .replace(/`([^`]+)`/g, '<code style="background:rgba(0,230,118,0.12);color:#00e676;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12px;">$1</code>')
-            .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => `<a href="${url}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image: ${alt || 'Image'} ↗</a>`)
-            .replace(/(^|\n)(https?:\/\/[^\s<>"]+\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?[^\s<>"]*)?)(?=\n|$)/gi, (_, pre, url) => `${pre}<a href="${url}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image ↗</a>`)
-            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">$1 ↗</a>')
+            .replace(/`([^`]+)`/g, '<code style="background:rgba(255,255,255,0.09);color:#F5F5F5;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12px;">$1</code>')
+            .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => `<a href="${url}" rel="noopener noreferrer" style="color:#E5E5E5;text-decoration:underline;text-decoration-color:#999999;">View image: ${alt || 'Image'} ↗</a>`)
+            .replace(/(^|\n)(https?:\/\/[^\s<>"]+\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?[^\s<>"]*)?)(?=\n|$)/gi, (_, pre, url) => `${pre}<a href="${url}" rel="noopener noreferrer" style="color:#E5E5E5;text-decoration:underline;text-decoration-color:#999999;">View image ↗</a>`)
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer" style="color:#E5E5E5;text-decoration:underline;text-decoration-color:#999999;">$1 ↗</a>')
             .replace(/\*\*([^*]+)\*\*/g, '<strong style="color:#ffffff;">$1</strong>')
             .replace(/(?<![\w\\])\*([^*\n]+)\*(?![\w*])/g, '<em>$1</em>')
             .replace(/@@COGNIMATH_(\d+)@@/g, (_, idx) => mathExtract.mathBlocks[Number(idx)] || '');
@@ -11116,7 +11131,7 @@
               `<div class="cogni-copy-card cogni-table-card" data-copy-type="table" data-copy-toast="Table copied">` +
                 `<textarea class="cogni-copy-raw-src" style="display:none;" readonly aria-hidden="true">${escapeHTML(tsvRaw)}</textarea>` +
                 `<div class="cogni-copy-card-header cogni-table-card-header">` +
-                  `<span class="cogni-copy-card-title"><span>Comparison / Data Table</span><span class="cogni-copy-type-badge">${rows.length} rows</span></span>` +
+                  `<span class="cogni-copy-card-title"><span>Comparison / Data Table</span><span class="cogni-copy-type-badge">${rows.length} ${rows.length === 1 ? 'row' : 'rows'}</span></span>` +
                   `<button type="button" class="cogni-copy-card-btn" title="Copy Table" data-copy-toast="Table copied">${COGNI_ICONS.copy}<span>Copy Table</span></button>` +
                 `</div>` +
                 `<div class="cogni-table-scroll"><table style="width:100%;border-collapse:collapse;"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>` +
@@ -11130,16 +11145,16 @@
             .replace(/^###\s+(.+)$/gm, '<div style="font-size:13.5px;font-weight:700;color:#ffffff;margin:10px 0 4px;">$1</div>')
             .replace(/^##\s+(.+)$/gm, '<div style="font-size:14.5px;font-weight:700;color:#ffffff;margin:10px 0 6px;">$1</div>')
             .replace(/^#\s+(.+)$/gm, '<div style="font-size:15px;font-weight:700;color:#ffffff;margin:8px 0 6px;">$1</div>')
-            .replace(/^\s*(?:---+|___+|\*\*\*+)\s*$/gm, '<hr style="border:none;border-top:1px solid rgba(255,255,255,0.1);margin:10px 0;">')
-            .replace(/^\s*&gt;\s+(.+)$/gm, '<blockquote style="margin:6px 0;padding:6px 10px;border-left:2px solid #00e676;background:rgba(0,230,118,0.06);color:#cbd5e1;border-radius:0 6px 6px 0;">$1</blockquote>')
-            .replace(/`([^`]+)`/g, '<code style="background:rgba(0,230,118,0.12);color:#00e676;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12px;">$1</code>')
-            .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => `<a href="${url}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image: ${alt || 'Image'} ↗</a>`)
-            .replace(/(^|\n)(https?:\/\/[^\s<>"]+\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?[^\s<>"]*)?)(?=\n|$)/gi, (_, pre, url) => `${pre}<a href="${url}" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">View image ↗</a>`)
-            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">$1 ↗</a>')
+            .replace(/^\s*(?:---+|___+|\*\*\*+)\s*$/gm, '<hr style="border:none;border-top:1px solid #383838;margin:14px 0;">')
+            .replace(/^\s*&gt;\s+(.+)$/gm, '<blockquote style="margin:6px 0;padding:6px 10px;border-left:2px solid #383838;background:rgba(255,255,255,0.03);color:#D0D0D0;border-radius:0 6px 6px 0;">$1</blockquote>')
+            .replace(/`([^`]+)`/g, '<code style="background:rgba(255,255,255,0.09);color:#F5F5F5;padding:1px 5px;border-radius:4px;font-family:monospace;font-size:12px;">$1</code>')
+            .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => `<a href="${url}" rel="noopener noreferrer" style="color:#E5E5E5;text-decoration:underline;text-decoration-color:#999999;">View image: ${alt || 'Image'} ↗</a>`)
+            .replace(/(^|\n)(https?:\/\/[^\s<>"]+\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?[^\s<>"]*)?)(?=\n|$)/gi, (_, pre, url) => `${pre}<a href="${url}" rel="noopener noreferrer" style="color:#E5E5E5;text-decoration:underline;text-decoration-color:#999999;">View image ↗</a>`)
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer" style="color:#E5E5E5;text-decoration:underline;text-decoration-color:#999999;">$1 ↗</a>')
             .replace(/\*\*([^*]+)\*\*/g, '<strong style="color:#ffffff;">$1</strong>')
             .replace(/(?<![\w\\])\*([^*\n]+)\*(?![\w*])/g, '<em>$1</em>')
-            .replace(/^\s*(\d+)\.\s+(.+)$/gm, '<div style="margin-bottom:5px;display:flex;align-items:flex-start;gap:8px;"><span style="color:#38bdf8;flex-shrink:0;font-weight:600;">$1.</span><span>$2</span></div>')
-            .replace(/^\s*[-•*]\s+(.+)$/gm, '<div style="margin-bottom:5px;display:flex;align-items:flex-start;gap:8px;"><span style="color:#00e676;flex-shrink:0;font-weight:bold;">•</span><span>$1</span></div>')
+            .replace(/^\s*(\d+)\.\s+(.+)$/gm, '<div style="margin-bottom:5px;display:flex;align-items:flex-start;gap:8px;"><span style="color:#FFFFFF;flex-shrink:0;font-weight:600;">$1.</span><span>$2</span></div>')
+            .replace(/^\s*[-•*]\s+(.+)$/gm, '<div style="margin-bottom:5px;display:flex;align-items:flex-start;gap:8px;"><span style="color:#D0D0D0;flex-shrink:0;font-weight:bold;">•</span><span>$1</span></div>')
             .replace(/\n{2,}/g, '<div style="height:8px;"></div>')
             .replace(/\n/g, '<br>')
             .replace(/(?:<br>)+(<div|<hr|<blockquote)/gi, '$1')
@@ -11219,7 +11234,7 @@
 
           return `
             ${prefixHtml || ''}
-            <div class="cogni-gathered-card" style="background: rgba(27, 29, 35, 0.96); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 14px; padding: 15px 16px; margin-top: 4px; min-width: 0; max-width: 100%; box-sizing: border-box;">
+            <div class="cogni-gathered-card" style="background: transparent; border: none; border-radius: 0; padding: 0; margin-top: 4px; min-width: 0; max-width: 100%; box-sizing: border-box;">
               ${composedBlocks.tocHtml}
               <div class="cogni-main-body-copy" style="font-size: 13.5px; color: #e8eaed; line-height: 1.65; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere;">${bodyWithVisuals}</div>
               ${composedBlocks.cardsHtml}
@@ -11337,16 +11352,50 @@
             const safeQ = core ? core.redactSecrets(String(query)).text : String(query);
             msgs.push({ role: 'user', content: safeQ.slice(0, 1800) });
 
-            const attachments = (attachedFiles || []).slice(0, 4).map(f => ({
-              name: f.name,
-              kind: f.kind,
-              type: f.type,
-              sizeLabel: f.sizeLabel,
-              textContent: String(f.textContent || '').slice(0, 6000),
-              dataUrl: /^data:(?:image|application\/pdf)/i.test(String(f.dataUrl || '')) ? String(f.dataUrl).slice(0, 850000) : ''
+            const rawAttachList = (attachedFiles || []).slice(0, 20);
+            const shrinkImg = (dataUrl, maxDim, quality) => new Promise((resolve) => {
+              if (!/^data:image\//i.test(String(dataUrl || '')) || typeof Image === 'undefined' || typeof document === 'undefined') return resolve(dataUrl);
+              const img = new Image();
+              img.onload = () => {
+                try {
+                  let w = img.width || 1, h = img.height || 1;
+                  if (Math.max(w, h) > maxDim) {
+                    const sc = maxDim / Math.max(w, h);
+                    w = Math.max(1, Math.round(w * sc));
+                    h = Math.max(1, Math.round(h * sc));
+                  }
+                  const cv = document.createElement('canvas');
+                  cv.width = w; cv.height = h;
+                  const cx = cv.getContext('2d');
+                  cx.fillStyle = '#ffffff';
+                  cx.fillRect(0, 0, w, h);
+                  cx.drawImage(img, 0, 0, w, h);
+                  const out = cv.toDataURL('image/jpeg', quality);
+                  resolve(out && out.length < dataUrl.length ? out : dataUrl);
+                } catch (e) { resolve(dataUrl); }
+              };
+              img.onerror = () => resolve(dataUrl);
+              img.src = dataUrl;
+            });
+            const manyFiles = rawAttachList.length > 4;
+            const perTextLimit = rawAttachList.length > 6 ? 2500 : 6000;
+            const attachments = await Promise.all(rawAttachList.map(async (f) => {
+              let du = /^data:(?:image|application\/pdf)/i.test(String(f.dataUrl || '')) ? String(f.dataUrl) : '';
+              if (du && /^data:image\//i.test(du) && (manyFiles || du.length > 350000)) {
+                du = await shrinkImg(du, manyFiles ? 1150 : 1500, manyFiles ? 0.72 : 0.8);
+              }
+              return {
+                name: f.name,
+                kind: f.kind,
+                type: f.type,
+                sizeLabel: f.sizeLabel,
+                textContent: String(f.textContent || '').slice(0, perTextLimit),
+                dataUrl: du ? du.slice(0, 850000) : ''
+              };
             }));
 
-            const providerMs = (core && core.OPERATION_TIMEOUTS && core.OPERATION_TIMEOUTS.provider_chat) || 22000;
+            const baseProviderMs = (core && core.OPERATION_TIMEOUTS && core.OPERATION_TIMEOUTS.provider_chat) || 22000;
+            const providerMs = manyFiles ? Math.max(baseProviderMs, 45000) : baseProviderMs;
             const ctrl = new AbortController();
             const tId = setTimeout(() => ctrl.abort(), providerMs);
             const onAb = () => ctrl.abort();
@@ -12545,7 +12594,7 @@
             : Promise.resolve(null);
 
           const isExplicitCodeWrite = Boolean(
-            analysis.isCode && !visualIntent.wantsDiagram && /\b(write|create|build|generate|implement|program|function|script|code|loop|loops|sample output|with output)\b/i.test(safeQuery)
+            analysis.isCode && !visualIntent.wantsDiagram && !/\b(report|executive summary|key findings|detailed analysis|structured|essay|article|blog|proposal|email|mail|letter|cover letter|compare|comparison|vs\.?|versus|overview|summary|roadmap|documentation|did i (?:just )?(?:tell|ask|say|mention)|ask you to remember|code\s*words?|secret\s+code|pin\s+code|zip\s+code|postal\s+code|promo\s+code|qr\s+code|verification\s+code)\b/i.test(safeQuery) && /\b(write|create|build|generate|implement|program|function|script|code|loop|loops|sample output|with output)\b/i.test(safeQuery)
           );
 
           const isGenericStubCard = (txt) => {
@@ -12664,7 +12713,8 @@
               })
             );
           }
-          if (analysis.isComparison && !hasFilesAttached && !hasVerifiedExternalLinks) {
+          const isStructuredReportReq = /\b(report|executive summary|key findings|detailed analysis|structured|essay|article|proposal|write|draft)\b/i.test(safeQuery);
+          if (analysis.isComparison && !hasFilesAttached && !hasVerifiedExternalLinks && !isStructuredReportReq && !hasBackendConfigured) {
             emitProv('comparison_engine', 'Comparison Engine', 'analysing', 'Comparing live specs');
             primaryTasks.push(
               this.tryLiveComparisonEngine(safeQuery, analysis).then(t => {
@@ -12675,8 +12725,8 @@
           }
           const waitKinds = [];
           if (analysis.asksForVersion && !hasFilesAttached) waitKinds.push('version');
-          if (analysis.isComparison && !hasFilesAttached && !hasVerifiedExternalLinks) waitKinds.push('comparison');
-          const workerDeadlineMs = (hasFilesAttached || hasCarriedFiles || hasVerifiedExternalLinks || isExplicitCodeWrite || visualIntent.wantsProducts || uDom.researchNeed === 'required_live') ? 13500 : 7500;
+          if (analysis.isComparison && !hasFilesAttached && !hasVerifiedExternalLinks && !isStructuredReportReq && !hasBackendConfigured) waitKinds.push('comparison');
+          const workerDeadlineMs = (hasFilesAttached && contextFiles.length > 4) ? 45000 : ((hasFilesAttached || hasCarriedFiles || hasVerifiedExternalLinks || isExplicitCodeWrite || visualIntent.wantsProducts || uDom.researchNeed === 'required_live') ? 18000 : 7500);
           let candidates = await this.collectWorkerAnswers(
             primaryTasks,
             workerDeadlineMs,
@@ -12700,7 +12750,7 @@
                 this.tryExternalPortalResearch(safeQuery, analysis).then(t => t ? { kind: 'portal', text: t } : null)
               );
             }
-            if (analysis.isComparison && !hasFilesAttached && !hasVerifiedExternalLinks) {
+            if (analysis.isComparison && !hasFilesAttached && !hasVerifiedExternalLinks && !hasBackendConfigured) {
               fallbackTasks.push(
                 this.tryLiveComparisonEngine(safeQuery, analysis).then(t => t ? { kind: 'comparison', text: t } : null)
               );
