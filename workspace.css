@@ -4007,7 +4007,7 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
   padding: 0;
   margin: 4px 0 0;
   color: var(--writing-primary-text);
-  overflow: hidden;
+  overflow: visible;
   box-shadow: none;
   line-height: 1.72;
   position: relative;
@@ -4015,8 +4015,9 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
 
 .cs-writing-card > .cs-doc-toolbar {
   flex: 0 0 auto;
-  position: relative;
-  z-index: 2;
+  position: sticky;
+  top: 0;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4024,29 +4025,20 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card > .cogni-msg-bubble {
   margin: 0;
   padding: 14px 16px 10px 24px;
   background: var(--writing-card-bg);
-  border-bottom: none;
-  border-radius: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 17px 17px 0 0;
 }
 
 .cs-writing-card > .cs-writing-card-body {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   min-height: 0;
-  max-height: min(64vh, 620px);
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: auto;
-  -webkit-overflow-scrolling: touch;
+  max-height: none;
+  height: auto;
+  overflow: visible;
   margin: 0;
-  padding: 2px 24px 24px;
+  padding: 10px 24px 24px;
   background: transparent;
   box-sizing: border-box;
-  scrollbar-width: none;
-}
-
-.cs-writing-card > .cs-writing-card-body::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
 }
 
 .cs-doc-act-btn {
@@ -4265,12 +4257,13 @@ body.cogni-chatgpt-app .cogni-msg.bot.has-writing-card .cogni-bot-actions-bar {
   .cs-writing-card > .cs-doc-toolbar {
     margin: 0;
     padding: 12px 12px 8px 16px;
-    border-radius: 0;
+    border-radius: 15px 15px 0 0;
   }
 
   .cs-writing-card > .cs-writing-card-body {
-    max-height: min(60vh, 520px);
-    padding: 2px 16px 18px;
+    max-height: none;
+    overflow: visible;
+    padding: 8px 16px 20px;
   }
 
   .cs-doc-act-btn {

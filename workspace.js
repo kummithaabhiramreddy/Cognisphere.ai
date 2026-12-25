@@ -3058,7 +3058,7 @@
     if (!totalChars) return null;
 
     let codeChars = 0;
-    clone.querySelectorAll('pre, .cogni-code-card, .cogni-copy-card').forEach((node) => {
+    clone.querySelectorAll('pre, .cogni-code-card, .cogni-copy-card, table, .cogni-table-card, .cogni-research-card, .katex-display, mjx-container, .cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"]').forEach((node) => {
       codeChars += ((node.innerText || node.textContent || '').length);
       node.remove();
     });
@@ -3105,73 +3105,64 @@
     if (!s) return false;
     if (/verification status:\s*live verification/i.test(s.proseText)) return false;
 
-    // Exclude pure short greetings, tiny definitions, or single-sentence answers
-    const qLower = s.q.toLowerCase();
-    const isEmailDraft = (
-      /\b(write|draft|compose|reply|polish|edit|rewrite)\b[\s\S]{0,40}\b(e-?mail|mail|cold email|follow-?up email)\b/i.test(qLower) ||
-      (/\bsubject\s*:/i.test(s.proseText) && (/\b(dear|hi|hello)\b/i.test(s.proseText) || /\b(regards|sincerely|best wishes|best,)\b/i.test(s.proseText)))
-    );
-    if (isEmailDraft && s.words >= 45) return true;
-
-    if (s.words < 95) return false;
-
-    const asksLongForm = /\b(write|draft|compose|create|explain|describe|teach|outline|prepare|generate)\b[\s\S]{0,60}\b(article|essay|blog|report|guide|tutorial|step-by-step|documentation|handbook|manual|detailed|in-depth|comprehensive|complete|thorough|letter|proposal|speech|story|policy|overview|walkthrough|whitepaper|case study|lesson|\d{3,4}[-\s]?word)\b/i.test(qLower);
-
-    // Exclude short/medium code-snippet requests (even when Gemini adds Sample Output + How it works)
-    const isCodeSnippetReq = /\b(write|create|build|generate|implement|show|give)\b[\s\S]{0,40}\b(code|program|script|function|method|class|query|sql|snippet|regex|one-liner|syntax|loop)\b/i.test(qLower);
-    if (isCodeSnippetReq && !asksLongForm) {
-      if (s.words < 240 || s.codeRatio >= 0.45 || s.headings < 3) return false;
-    }
-    if (s.codeRatio > 0.50 && s.words < 180) return false;
-
-    // Exclude link-lookup / quick URL answers even if slightly verbose
-    if (/\b(official\s+(?:website|docs|documentation)\s+link|give me (?:the )?(?:url|link)|show me .* images?)\b/i.test(qLower) && s.words < 180) {
-      return false;
-    }
-
-    // Intelligent long-form content detection:
-    // 1. Structured long-form articles, essays, reports, guides, tutorials, documentation, explanations
-    if (s.words >= 150 && (s.headings >= 2 || s.listItems >= 4 || s.paragraphs >= 3)) {
-      return true;
-    }
-
-    // 2. Explicit long-form writing / tutorial / guide / report / explanation request with substantive output
-    if (asksLongForm && s.words >= 100 && (s.headings >= 1 || s.paragraphs >= 2 || s.listItems >= 3)) {
-      return true;
-    }
-
-    // 3. Lengthy descriptive prose (even without markdown headings)
-    if (s.words >= 220 && s.codeRatio < 0.55) {
-      return true;
-    }
-
-    return false;
+    // Show Writing Card ONLY when pure plain-text prose exceeds 500 words.
+    // All code blocks, tables, sources, follow-ups & other non-prose stay OUTSIDE the card on plain #000000.
+    return s.words > 500;
   }
 
-  function detachTrailingMetaFromWritingBody(bodyEl, card) {
-    if (!bodyEl || !card || !card.parentNode) return;
-    const kids = Array.from(bodyEl.children);
-    let splitIdx = -1;
-    for (let i = 0; i < kids.length; i++) {
-      const el = kids[i];
-      if (isMetaHeadingNode(el)) {
-        // Ignore a section heading near the very top (only detach trailing meta blocks in latter ~65%)
-        if (i >= Math.max(1, Math.floor(kids.length * 0.35))) {
-          splitIdx = i;
-          break;
-        }
-      }
-    }
-    if (splitIdx === -1) return;
+  const NON_PLAIN_SELECTOR = 'pre, .cogni-code-card, .cogni-copy-card, table, .cogni-table-card, .cogni-research-card, .katex-display, mjx-container, .cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"]';
 
+  function ensureDetachedMetaContainer(card) {
     let detached = card.nextElementSibling;
     if (!detached || !detached.classList.contains('cs-writing-detached-meta')) {
       detached = document.createElement('div');
       detached.className = 'cs-writing-detached-meta';
       card.parentNode.insertBefore(detached, card.nextSibling);
     }
-    for (let k = splitIdx; k < kids.length; k++) {
-      detached.appendChild(kids[k]);
+    return detached;
+  }
+
+  function detachTrailingMetaFromWritingBody(bodyEl, card) {
+    if (!bodyEl || !card || !card.parentNode) return;
+
+    // 1. Collect top-level non-plain blocks (code, tables, sources, follow-ups, math) OUTSIDE the card
+    const nonPlainNodes = [];
+    Array.from(bodyEl.querySelectorAll(NON_PLAIN_SELECTOR)).forEach((el) => {
+      if (!bodyEl.contains(el)) return;
+      // Only take outermost matching nodes (avoid pulling nested child twice)
+      let p = el.parentElement;
+      while (p && p !== bodyEl) {
+        if (p.matches && p.matches(NON_PLAIN_SELECTOR)) return;
+        p = p.parentElement;
+      }
+      nonPlainNodes.push(el);
+    });
+
+    // 2. Also split trailing meta headings (Sources / References / Related / Follow-ups)
+    const kids = Array.from(bodyEl.children);
+    let splitIdx = -1;
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (isMetaHeadingNode(el) && i >= Math.max(1, Math.floor(kids.length * 0.35))) {
+        splitIdx = i;
+        break;
+      }
+    }
+
+    if (!nonPlainNodes.length && splitIdx === -1) return;
+
+    const detached = ensureDetachedMetaContainer(card);
+    nonPlainNodes.forEach((node) => {
+      if (node && node.parentNode && bodyEl.contains(node)) {
+        detached.appendChild(node);
+      }
+    });
+    if (splitIdx !== -1) {
+      for (let k = splitIdx; k < kids.length; k++) {
+        if (kids[k] && bodyEl.contains(kids[k])) {
+          detached.appendChild(kids[k]);
+        }
+      }
     }
   }
 
@@ -3189,7 +3180,7 @@
   function getWritingCardCleanText(bodyEl) {
     if (!bodyEl) return '';
     const clone = bodyEl.cloneNode(true);
-    clone.querySelectorAll('.cs-doc-toolbar, .cogni-bot-actions-bar, .cogni-copy-raw-src, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"], .cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit, .cogni-copy-card-header').forEach((el) => el.remove());
+    clone.querySelectorAll('.cs-doc-toolbar, .cogni-bot-actions-bar, .cogni-copy-raw-src, .cogni-copy-card-header, ' + NON_PLAIN_SELECTOR).forEach((el) => el.remove());
     return (clone.innerText || clone.textContent || '')
       .replace(/\s+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
@@ -3199,7 +3190,7 @@
   function getWritingCardCleanHtml(bodyEl) {
     if (!bodyEl) return '';
     const clone = bodyEl.cloneNode(true);
-    clone.querySelectorAll('.cs-doc-toolbar, .cogni-bot-actions-bar, .cogni-copy-raw-src, .cogni-followup-block, .cogni-followup-wrap, .cogni-followup-section, .cogni-followup-row, .cogni-followup-chip, .cogni-next-actions, [class*="followup"], [class*="next-action"], .cogni-micro-sources, .cogni-ref-links, .cogni-deep-audit').forEach((el) => el.remove());
+    clone.querySelectorAll('.cs-doc-toolbar, .cogni-bot-actions-bar, .cogni-copy-raw-src, ' + NON_PLAIN_SELECTOR).forEach((el) => el.remove());
     return clone.innerHTML;
   }
 

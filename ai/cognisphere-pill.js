@@ -8179,7 +8179,7 @@
             })).filter(m => Number.isFinite(m.lat) && Number.isFinite(m.lon)) : [];
             if (visualIntent && Array.isArray(visualIntent.requiredTokens) && visualIntent.requiredTokens.length && list.length) {
               const verified = list.filter(m => visualIntent.requiredTokens.some(tok => m.fullName.toLowerCase().includes(String(tok).toLowerCase())));
-              if (verified.length) list = verified;
+              list = verified;
             }
             return list;
           } catch (e) {
@@ -8192,6 +8192,7 @@
           const place = String(visualIntent.mapPlace || '').trim();
           const fromQ = String(visualIntent.mapFrom || '').trim();
           const toQ = String(visualIntent.mapTo || '').trim();
+          if (!place && !(fromQ && toQ)) return null;
           const key = fromQ && toQ ? `route::${fromQ.toLowerCase()}->${toQ.toLowerCase()}` : `place::${place.toLowerCase()}`;
           const cached = this._mapCache.get(key);
           if (cached && Date.now() - cached.ts < 300000) return cached.data;
@@ -11394,7 +11395,7 @@
               };
             }));
 
-            const baseProviderMs = (core && core.OPERATION_TIMEOUTS && core.OPERATION_TIMEOUTS.provider_chat) || 22000;
+            const baseProviderMs = Math.max(38000, (core && core.OPERATION_TIMEOUTS && core.OPERATION_TIMEOUTS.provider_chat) || 0);
             const providerMs = manyFiles ? Math.max(baseProviderMs, 45000) : baseProviderMs;
             const ctrl = new AbortController();
             const tId = setTimeout(() => ctrl.abort(), providerMs);
@@ -12059,6 +12060,10 @@
         extractSmartFileAnswer(query, attachedFiles) {
           return CogniFileBrain.queryFiles(query, attachedFiles).markdownAnswer;
         },
+        raceWithTimeout(p, ms = 3500, fallback = null) {
+          if (!p || typeof p.then !== 'function') return Promise.resolve(p ?? fallback);
+          return Promise.race([Promise.resolve(p).catch(() => fallback), new Promise(r => setTimeout(() => r(fallback), ms))]);
+        },
         async collectWorkerAnswers(workerTasks, deadlineMs = 5800, waitForKinds = null) {
           if (!Array.isArray(workerTasks) || !workerTasks.length) return [];
           const collected = [];
@@ -12285,7 +12290,18 @@
           if (typeof window !== 'undefined') window.cogniLastTurnWasExternalTab = isActiveExternalTabRead;
 
           const refsPreviousSite = /\b(?:that\s+(?:site|website|page)|same\s+(?:site|website|page)|above\s+(?:site|website|link)|from\s+(?:that|the)\s+(?:site|website))\b/i.test(safeQuery);
-          if (!crossOriginUrls.length && !hasFilesAttached && !analysis.isPortfolioRelevant && !isDateQuery && !isActiveExternalTabRead && (analysis.isFollowUp || refsPreviousSite) && (!analysis.topicChanged || refsPreviousSite) && typeof window !== 'undefined' && Array.isArray(window.cogniLastTurnUrls) && window.cogniLastTurnUrls.length) {
+          const qLowIso = safeQuery.toLowerCase();
+          const lastUrlsMatchQuery = typeof window !== 'undefined' && Array.isArray(window.cogniLastTurnUrls) && window.cogniLastTurnUrls.some(u => {
+            const stem = String(u || '').toLowerCase().replace(/^https?:\/\/(?:www\.)?/, '').split('/')[0].split('.')[0];
+            if (!stem) return false;
+            if (qLowIso.includes(stem)) return true;
+            if (/^srkr/.test(stem) && /\bsrkr/.test(qLowIso)) return true;
+            if (/^bec/.test(stem) && /\b(?:bapatla|bec)\b/.test(qLowIso)) return true;
+            return false;
+          });
+          const queryMentionsNewEntity = /\b(images?|photos?|pictures?|bapatla|bec|eiffel|taj\s+mahal|vit|srm|klu|jntu|nit|iit|bits|anna\s+university|college|university|campus)\b/i.test(safeQuery) && !refsPreviousSite && typeof window !== 'undefined' && Array.isArray(window.cogniLastTurnUrls) && window.cogniLastTurnUrls.length > 0 && !lastUrlsMatchQuery;
+          if (queryMentionsNewEntity && typeof window !== 'undefined') { window.cogniLastTurnUrls = []; }
+          if (!queryMentionsNewEntity && !crossOriginUrls.length && !hasFilesAttached && !analysis.isPortfolioRelevant && !isDateQuery && !isActiveExternalTabRead && (analysis.isFollowUp || refsPreviousSite) && (!analysis.topicChanged || refsPreviousSite) && typeof window !== 'undefined' && Array.isArray(window.cogniLastTurnUrls) && window.cogniLastTurnUrls.length) {
             window.cogniLastTurnUrls.forEach(u => { if (u && !crossOriginUrls.includes(u)) crossOriginUrls.push(u); });
           }
 
@@ -12485,7 +12501,8 @@
           ].filter(Boolean).join('\n');
 
           const isHallucinatingSiteAnswer = (txt) => {
-            if (!analysis.isPortfolioRelevant || !hasLiveSiteEvidence || !ctx.rankedTopics.length || hasFilesAttached) return false;
+            const explicitPortfolioAsk = Boolean(analysis.isAskingAboutCreator || (liveTabTags && liveTabTags.length > 0) || /\b(abhiram|kummitha|my\s+portfolio|this\s+portfolio|semester\s+vault|academic\s+vault|25b91a1292|cgpa|sgpa)\b/i.test(safeQuery));
+            if (!explicitPortfolioAsk || !analysis.isPortfolioRelevant || !hasLiveSiteEvidence || !ctx.rankedTopics.length || hasFilesAttached) return false;
             const lowTxt = String(txt || '').toLowerCase();
             const topTitle = String(ctx.rankedTopics[0].topic.title || '').trim();
             const queryWords = new Set(String(safeQuery || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
@@ -12630,7 +12647,7 @@
           }
 
           // Stage 1: Coordinate ONLY genuinely required providers for this query
-          emitStage('coordinating', 'active', hasFilesAttached ? 'Synthesizing answer from read files...' : (orchPlan.needsResearch ? 'Coordinating AI & live research...' : 'Generating your answer...'));
+          emitStage('coordinating', 'completed', hasFilesAttached ? 'Synthesizing answer from read files' : (orchPlan.needsResearch ? 'Coordinating AI & live research' : 'Coordinated request'));
           emitStage('generating', 'active', 'Generating your answer...');
 
           const hasBackendConfigured = Boolean(
@@ -12726,7 +12743,7 @@
           const waitKinds = [];
           if (analysis.asksForVersion && !hasFilesAttached) waitKinds.push('version');
           if (analysis.isComparison && !hasFilesAttached && !hasVerifiedExternalLinks && !isStructuredReportReq && !hasBackendConfigured) waitKinds.push('comparison');
-          const workerDeadlineMs = (hasFilesAttached && contextFiles.length > 4) ? 45000 : ((hasFilesAttached || hasCarriedFiles || hasVerifiedExternalLinks || isExplicitCodeWrite || visualIntent.wantsProducts || uDom.researchNeed === 'required_live') ? 18000 : 7500);
+          const workerDeadlineMs = (hasFilesAttached && contextFiles.length > 4) ? 45000 : ((hasFilesAttached || hasCarriedFiles || hasVerifiedExternalLinks || isExplicitCodeWrite || visualIntent.wantsProducts || uDom.researchNeed === 'required_live' || hasBackendConfigured) ? 35000 : 12000);
           let candidates = await this.collectWorkerAnswers(
             primaryTasks,
             workerDeadlineMs,
@@ -12804,7 +12821,7 @@
               }
               const microOpts = this.buildDeduplicatedMicroSources(finalTxt, linkScan.verified, collectedStreamSources);
               let deepReport = null;
-              try { deepReport = await deepResearchPromise; } catch (e) { }
+              try { deepReport = await this.raceWithTimeout(deepResearchPromise, 3500, null); } catch (e) { }
               if (deepReport && deepReport.evidence && deepReport.evidence.length && memMgr && typeof memMgr.recordEpisode === 'function') {
                 setTimeout(() => {
                   try {
@@ -12829,7 +12846,7 @@
                 : '';
               const finalWithStale = staleHeader ? `${staleHeader}${finalTxt}` : finalTxt;
               let liveDesignData = null;
-              try { liveDesignData = await liveDesignPromise; } catch (e) { }
+              try { liveDesignData = await this.raceWithTimeout(liveDesignPromise, 3000, null); } catch (e) { }
               if (liveDesignData) {
                 const subWords = String(liveDesignData.title || '').toLowerCase().split(/\W+/).filter(w => w.length >= 4 && !/architecture|structure|company|organizational|party|verified/.test(w));
                 const txtLow = finalWithStale.toLowerCase();
@@ -12838,7 +12855,7 @@
                 return this.formatPlainAiText(resolvedText, relatedPages, finalPrefixHtml, { ...(mergedMicro || {}), liveDesign: liveDesignData, deepAudit: deepReport });
               }
               let visualBundle = null;
-              try { visualBundle = await visualPromise; } catch (e) { }
+              try { visualBundle = await this.raceWithTimeout(visualPromise, 3000, null); } catch (e) { }
               if (visualBundle && visualIntent.wantsImages && hasVerifiedExternalLinks) {
                 const siteImgs = CogniVisualEngine.extractVerifiedImagesFromLinks(linkScan.verified, visualIntent);
                 if (siteImgs.length) {
@@ -12872,7 +12889,7 @@
               : { text: linkMd };
             const finalTxt = evaluated.text || linkMd;
             let deepReport = null;
-            try { deepReport = await deepResearchPromise; } catch (e) { }
+            try { deepReport = await this.raceWithTimeout(deepResearchPromise, 3500, null); } catch (e) { }
             if (deepReport && deepReport.evidence && deepReport.evidence.length && memMgr && typeof memMgr.recordEpisode === 'function') {
               setTimeout(() => {
                 try {
@@ -12897,12 +12914,12 @@
               : '';
             const finalWithStale = staleHeader ? `${staleHeader}${finalTxt}` : finalTxt;
             let liveDesignData = null;
-            try { liveDesignData = await liveDesignPromise; } catch (e) { }
+            try { liveDesignData = await this.raceWithTimeout(liveDesignPromise, 3000, null); } catch (e) { }
             if (liveDesignData) {
               return this.formatPlainAiText(CogniDesignEngine.buildDesignSummaryMarkdown(liveDesignData), relatedPages, finalPrefixHtml, { ...(microOpts || {}), liveDesign: liveDesignData, ...(deepReport ? { deepAudit: deepReport } : {}), copyIntent, composedPlan });
             }
             let visualBundle = null;
-            try { visualBundle = await visualPromise; } catch (e) { }
+            try { visualBundle = await this.raceWithTimeout(visualPromise, 3000, null); } catch (e) { }
             if (visualBundle && visualIntent.wantsImages) {
               const siteImgs = CogniVisualEngine.extractVerifiedImagesFromLinks(linkScan.verified, visualIntent);
               if (siteImgs.length) {
@@ -12950,7 +12967,7 @@
               ? core.evaluateResponse(localRescued, { analysis, sourceMode: 'live', unverifiedUrls: crossOriginUrls })
               : { text: localRescued };
             let visualBundle = null;
-            try { visualBundle = await visualPromise; } catch (e) { }
+            try { visualBundle = await this.raceWithTimeout(visualPromise, 3000, null); } catch (e) { }
             const combinedMediaOpts = visualBundle ? { visualBundle, visualIntent, copyIntent, composedPlan } : { copyIntent, composedPlan };
             return this.formatPlainAiText(evaluated.text || localRescued, relatedPages, finalPrefixHtml, combinedMediaOpts);
           }
@@ -12958,12 +12975,12 @@
           // Honest fallback if question is NOT portfolio-specific (prevents leaking GramaSeva/portfolio data!)
           if (!analysis.isPortfolioRelevant) {
             let liveDesignData = null;
-            try { liveDesignData = await liveDesignPromise; } catch (e) { }
+            try { liveDesignData = await this.raceWithTimeout(liveDesignPromise, 3000, null); } catch (e) { }
             if (liveDesignData) {
               return this.formatPlainAiText(CogniDesignEngine.buildDesignSummaryMarkdown(liveDesignData), [], finalPrefixHtml, { liveDesign: liveDesignData, copyIntent, composedPlan });
             }
             let visualBundle = null;
-            try { visualBundle = await visualPromise; } catch (e) { }
+            try { visualBundle = await this.raceWithTimeout(visualPromise, 3000, null); } catch (e) { }
             const isOfflineBrowser = typeof navigator !== 'undefined' && navigator.onLine === false;
             const failedList = (linkScan && Array.isArray(linkScan.failed)) ? linkScan.failed : [];
             let honestFallback = '';
@@ -13005,7 +13022,7 @@
             const finalTxt = evaluated.text || honestFallback;
             const microOpts = this.buildDeduplicatedMicroSources(finalTxt, linkScan.verified, collectedStreamSources);
             let deepReport = null;
-            try { deepReport = await deepResearchPromise; } catch (e) { }
+            try { deepReport = await this.raceWithTimeout(deepResearchPromise, 3500, null); } catch (e) { }
             if (deepReport && deepReport.evidence && deepReport.evidence.length && !visualBundle) {
               const altLines = deepReport.evidence.slice(0, 4).map(ev => `- [${ev.title}](${ev.url})${ev.publishedTime ? ` *(${ev.publishedTime})*` : ''} — ${ev.excerpt.slice(0, 140)}`).join('\n');
               const altBlock = `\n\n### Alternative Verified Sources Retrieved\n${altLines}`;
@@ -13391,7 +13408,8 @@
 
           const hasSentFiles = !!(effectiveAttach && Array.isArray(effectiveAttach.files) && effectiveAttach.files.length > 0);
           const hasExplicitNavVerb = /^(?:please\s+)?(?:open|click|navigate|go\s+to|switch\s+to|scroll|close|reset|type|fill|enter|select|choose|monitor|watch|stop|answer|complete|solve)\b/i.test(userText.trim());
-          const shouldRunDomAction = !isGreeting && !(hasSentFiles && !hasExplicitNavVerb) && intent.isDomCommand && (
+          const isWritingOrEssayAsk = /^(?:please\s+)?(?:write|draft|compose|create|explain|describe|summarize|compare|solve|calculate|derive|list|what\s+is|why\s+|how\s+(?:does|do|to|can|is))\b/i.test(userText.trim()) && !hasExplicitNavVerb && !/^@\w+/.test(userText.trim());
+          const shouldRunDomAction = !isGreeting && !isWritingOrEssayAsk && !(hasSentFiles && !hasExplicitNavVerb) && intent.isDomCommand && (
             ['scroll', 'close', 'reset', 'monitor_site', 'stop_monitor', 'solve_exam'].includes(intent.action) ||
             (targetMatch && targetMatch.isMatched)
           );

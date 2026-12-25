@@ -2266,13 +2266,21 @@
       mapTo = routeMatch[2].replace(/[?.!]+$/, '').trim();
     } else if (wantsMap) {
       mapPlace = raw
-        .replace(/^(?:show\s+(?:me\s+)?|display\s+|give\s+(?:me\s+)?|find\s+|where\s+is\s+|location\s+(?:of|in)\s+)/i, '')
-        .replace(/\b(?:location(?:\s+(?:in|of))?|interactive\s+|maps?|please|photo|photos|images?|pictures?)\b/gi, ' ')
+        .replace(/\b(?:where\s+is\s+(?:it|this|that)\s+located|where\s+is\s+(?:it|this|that)|where\s+located)\b/gi, ' ')
+        .replace(/^(?:show\s+(?:me\s+)?|display\s+|give\s+(?:me\s+)?|find\s+|what\s+is\s+|who\s+is\s+|tell\s+(?:me\s+)?about\s+|where\s+is\s+|location\s+(?:of|in)\s+)+/i, '')
+        .replace(/^(?:the|an?)\s+/i, '')
+        .replace(/\b(?:location(?:\s+(?:in|of))?|located|interactive\s+|maps?|please|photo|photos|images?|pictures?)\b/gi, ' ')
+        .replace(/\b(?:it|this|that|there)\b/gi, ' ')
+        .replace(/[?.!,]+/g, ' ')
         .replace(/\s{2,}/g, ' ')
-        .replace(/[?.!]+$/g, '')
         .trim();
       if (isSrkrQuery) {
         mapPlace = 'SRKR Engineering College, Bhimavaram';
+      }
+      if (!requiredTokens.length && mapPlace) {
+        const mpStop = new Set(['what', 'where', 'when', 'which', 'who', 'how', 'is', 'are', 'the', 'of', 'in', 'to', 'for', 'and', 'near', 'from', 'on', 'at', 'map', 'located', 'location', 'place', 'city', 'country']);
+        const mpToks = mapPlace.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(t => t.length >= 3 && !mpStop.has(t));
+        if (mpToks.length) requiredTokens = mpToks.slice(0, 3);
       }
     }
 
