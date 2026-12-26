@@ -188,21 +188,22 @@ function makeRes() {
   assert.strictEqual(got429, true, 'auth rate limiter must trigger 429');
   pass('9. Rate limiting enforces HTTP 429');
 
-  // TEST 10: Vercel API route parity check (every server.js /api/* handler exists in api/*.js & health)
+  // TEST 10: Vercel API route parity check (all routes consolidated in api/router.js, <=12 Hobby limit)
   const srvSrc = fs.readFileSync(path.resolve('server.js'), 'utf8');
-  const routeMatches = Array.from(srvSrc.matchAll(/'(\/api\/[a-z]+)':\s*require\(/g)).map((m) => m[1]);
+  const routeMatches = Array.from(srvSrc.matchAll(/'(\/api\/[a-z-]+)':\s*require\(/g)).map((m) => m[1]);
+  const apiJsFiles = fs.readdirSync(path.resolve('api')).filter((f) => f.endsWith('.js'));
+  assert.ok(apiJsFiles.length <= 12, `Too many Vercel serverless functions (${apiJsFiles.length} > 12)`);
+  const Router = require('../api/router.js');
   const hRes = makeRes();
   await Health({ method: 'GET', headers: {} }, hRes);
   for (const route of routeMatches) {
     const name = route.replace('/api/', '');
-    const wrapperPath = path.resolve('api', `${name}.js`);
-    assert.ok(fs.existsSync(wrapperPath), `Missing Vercel wrapper: ${wrapperPath}`);
-    assert.strictEqual(typeof require(wrapperPath), 'function', `Wrapper ${wrapperPath} must export a handler function`);
+    assert.strictEqual(typeof Router.ROUTES[name], 'function', `Missing router handler for ${route}`);
     assert.ok(hRes.body.endpoints.includes(route), `/api/health missing ${route}`);
   }
   assert.strictEqual(hRes.body.capabilities.authMode, 'enforced');
   assert.strictEqual(hRes.body.capabilities.authSecretConfigured, true);
-  pass(`10. Vercel API route parity verified (${routeMatches.length}/${routeMatches.length} wrappers + /api/health)`);
+  pass(`10. Vercel API route parity verified (${routeMatches.length}/${routeMatches.length} via api/router.js · ${apiJsFiles.length} serverless functions total)`);
 
   // Cleanup
   Auth.resetAuthDbForTests();

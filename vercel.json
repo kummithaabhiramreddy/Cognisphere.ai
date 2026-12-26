@@ -4,6 +4,10 @@
   "buildCommand": "",
   "outputDirectory": ".",
   "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/health", "destination": "/api/health" },
+    { "source": "/api/:route", "destination": "/api/router?__route=:route" }
+  ],
   "functions": {
     "api/*.js": {
       "includeFiles": "ai/**",
@@ -20,6 +24,13 @@
     },
     {
       "source": "/api/research",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-transform" },
+        { "key": "X-Accel-Buffering", "value": "no" }
+      ]
+    },
+    {
+      "source": "/api/visual-inspect",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-transform" },
         { "key": "X-Accel-Buffering", "value": "no" }
