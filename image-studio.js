@@ -250,6 +250,7 @@
       }
     } finally {
       restoringState = false;
+      document.documentElement.classList.remove('cs-restoring-studio');
       saveStudioState();
     }
   }
@@ -743,6 +744,10 @@
       return 1;
     };
     const applyZoomStep = (dir) => {
+      if (ws._zp && document.getElementById('cisWsGestureStage')) {
+        ws._zp.step(dir < 0 ? -0.25 : 0.25);
+        return;
+      }
       const cur = getCurrentScale();
       const gap = ws.fitMode ? 0.08 : 0.02;
       let next = cur;
@@ -763,6 +768,10 @@
     document.getElementById('cisWsZoomOutBtn').addEventListener('click', () => applyZoomStep(-1));
     document.getElementById('cisWsZoomInBtn').addEventListener('click', () => applyZoomStep(1));
     document.getElementById('cisWsZoomFitBtn').addEventListener('click', () => {
+      if (ws._zp && document.getElementById('cisWsGestureStage')) {
+        ws._zp.reset();
+        return;
+      }
       if (ws.fitMode) {
         ws.fitMode = false;
         ws.zoom = 1;
@@ -985,32 +994,55 @@
       });
       updateZoomReadout(null);
     } else {
-      const stageCls = ws.fitMode ? 'cis-ws-img-stage' : 'cis-ws-img-stage is-zoomed';
-      const imgWidthStyle = (!ws.fitMode && item.width > 0)
+      const hasZp = Boolean(window.CogniZoomPan);
+      const stageCls = (!hasZp && !ws.fitMode) ? 'cis-ws-img-stage is-zoomed' : 'cis-ws-img-stage';
+      const imgWidthStyle = (!hasZp && !ws.fitMode && item.width > 0)
         ? `style="width:${Math.max(60, Math.round(item.width * ws.zoom))}px;height:auto;"`
         : '';
       canvas.innerHTML = `${navHtml}
-        <div class="${stageCls}">
-          <img id="cisWsMainImg" ${imgWidthStyle} src="${esc(item.url)}" alt="${esc(item.prompt || 'Generated image')}" />
+        <div class="${stageCls}" id="cisWsGestureStage">
+          <img id="cisWsMainImg" data-czp-target ${imgWidthStyle} src="${esc(item.url)}" alt="${esc(item.prompt || 'Generated image')}" />
         </div>
       `;
       const imgEl = document.getElementById('cisWsMainImg');
+      const gStage = document.getElementById('cisWsGestureStage');
+      if (gStage && hasZp) {
+        if (ws._zp && typeof ws._zp.destroy === 'function') { ws._zp.destroy(); ws._zp = null; }
+        const initZ = ws.fitMode ? 1 : Math.max(0.25, Math.min(2, Number(ws.zoom || 1)));
+        ws._zp = window.CogniZoomPan.attach(gStage, {
+          getTarget: () => document.getElementById('cisWsMainImg'),
+          getPctEl: () => document.getElementById('cisWsZoomFitBtn'),
+          initialZoom: initZ,
+          onChange: (z) => {
+            ws.zoom = z;
+            ws.zoomPct = Math.round(z * 100);
+            ws.fitMode = Math.abs(z - 1) < 0.01;
+            const outBtn = document.getElementById('cisWsZoomOutBtn');
+            const inBtn = document.getElementById('cisWsZoomInBtn');
+            if (outBtn) outBtn.disabled = z <= 0.25;
+            if (inBtn) inBtn.disabled = z >= 2;
+            saveStudioState();
+          },
+        });
+      }
       const syncZoomedSize = () => {
         if (imgEl.naturalWidth && (!item.width || item.width !== imgEl.naturalWidth)) {
           item.width = imgEl.naturalWidth;
           item.height = imgEl.naturalHeight;
           dimsEl.textContent = `${item.width} × ${item.height} · ${item.aspectRatio || ''} · ${inferFormat(item)}`;
         }
-        if (!ws.fitMode && imgEl.naturalWidth > 0) {
-          imgEl.style.width = `${Math.max(60, Math.round(imgEl.naturalWidth * ws.zoom))}px`;
-          imgEl.style.height = 'auto';
+        if (!ws._zp) {
+          if (!ws.fitMode && imgEl.naturalWidth > 0) {
+            imgEl.style.width = `${Math.max(60, Math.round(imgEl.naturalWidth * ws.zoom))}px`;
+            imgEl.style.height = 'auto';
+          }
+          updateZoomReadout(imgEl);
         }
-        updateZoomReadout(imgEl);
       };
       imgEl.onload = syncZoomedSize;
       if (imgEl.complete && imgEl.naturalWidth > 0) {
         requestAnimationFrame(syncZoomedSize);
-      } else {
+      } else if (!ws._zp) {
         updateZoomReadout(null);
       }
     }

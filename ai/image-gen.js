@@ -111,13 +111,46 @@ function isSafeDownloadUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || '').trim());
     if (u.protocol !== 'https:') return false;
-    const host = u.hostname.toLowerCase();
-    if (!host || host === 'localhost' || host.endsWith('.local') || host === '::1') return false;
-    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return false;
+    if (u.username || u.password) return false;
+    const rawHost = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!rawHost || rawHost === 'localhost' || rawHost.endsWith('.local') || rawHost.endsWith('.internal')) return false;
+    // Block IPv6 loopback, link-local, ULA, unspecified, and IPv4-mapped IPv6
+    if (rawHost === '::1' || rawHost === '::' || /^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(rawHost) || rawHost.startsWith('::ffff:')) {
+      return false;
+    }
+    // Block IPv4 loopback, RFC1918, link-local/metadata, unspecified
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(rawHost)) {
+      return false;
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+function computeAspectRatioInfo(width, height, requestedRatio = '1:1') {
+  const req = ASPECT_RATIOS[requestedRatio] || ASPECT_RATIOS['1:1'];
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (!w || !h) {
+    return { actualWidth: w, actualHeight: h, actualAspectRatio: 'unknown', aspectRatioMatched: false, dimensionNote: 'Could not verify actual output image dimensions.' };
+  }
+  const actualVal = w / h;
+  const targetVal = req.width / req.height;
+  const diffPct = Math.abs(actualVal - targetVal) / targetVal;
+  const matched = diffPct <= 0.08;
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const g = gcd(w, h) || 1;
+  const actualLabel = matched ? requestedRatio : `${Math.round(w / g)}:${Math.round(h / g)}`;
+  return {
+    actualWidth: w,
+    actualHeight: h,
+    actualAspectRatio: actualLabel,
+    aspectRatioMatched: matched,
+    dimensionNote: matched
+      ? null
+      : `Requested ${requestedRatio} (${req.width}x${req.height}), provider returned ${w}x${h}. No CSS stretching applied.`,
+  };
 }
 
 function sanitizeDownloadFilename(name, ext = 'png') {
@@ -560,18 +593,16 @@ function createImageEngine(deps = {}) {
       async generate(req, signal) {
         const key = process.env.NVIDIA_API_KEY;
         const model = this.model();
-        const url = 'https://integrate.api.nvidia.com/v1/images/generations';
+        const url = `https://ai.api.nvidia.com/v1/genai/${model}`;
         const qProfile = QUALITY_PROFILES[req.quality] || QUALITY_PROFILES.balanced;
         const ar = ASPECT_RATIOS[req.aspectRatio] || ASPECT_RATIOS['1:1'];
         const isSchnell = model.includes('schnell');
         const body = {
-          model,
           prompt: req.prompt,
           width: ar.width,
           height: ar.height,
-          num_inference_steps: isSchnell ? Math.min(8, Math.max(2, qProfile.nvidiaSteps === 4 ? 4 : 4)) : qProfile.nvidiaSteps,
+          steps: isSchnell ? Math.min(8, Math.max(2, qProfile.nvidiaSteps === 4 ? 4 : 4)) : qProfile.nvidiaSteps,
           seed: Number.isFinite(req.seed) ? Math.max(0, Math.floor(req.seed)) : 0,
-          response_format: 'b64_json',
         };
         const res = await fetchFn(url, {
           method: 'POST',
@@ -590,7 +621,8 @@ function createImageEngine(deps = {}) {
           throw err;
         }
         const json = await res.json();
-        const b64 = (json && Array.isArray(json.data) && json.data[0] && json.data[0].b64_json)
+        const b64 = (json && json.image)
+          || (json && Array.isArray(json.data) && json.data[0] && json.data[0].b64_json)
           || (json && Array.isArray(json.artifacts) && json.artifacts[0] && json.artifacts[0].base64);
         const seedOut = (json && Array.isArray(json.artifacts) && json.artifacts[0] && json.artifacts[0].seed) ?? body.seed;
         if (!b64) {
@@ -598,7 +630,9 @@ function createImageEngine(deps = {}) {
           err.status = 502;
           throw err;
         }
-        const mime = b64.startsWith('/9j/') ? 'image/jpeg' : 'image/png';
+        const outBuf = Buffer.from(b64, 'base64');
+        const dims = getImageDimensionsFromBuffer(outBuf);
+        const mime = dims.format !== 'unknown' ? dims.mimeType : (b64.startsWith('/9j/') ? 'image/jpeg' : 'image/png');
         return {
           status: 'done',
           provider: this.id,
@@ -607,9 +641,11 @@ function createImageEngine(deps = {}) {
           images: [{
             url: `data:${mime};base64,${b64}`,
             mimeType: mime,
+            format: dims.format !== 'unknown' ? dims.format : (mime.split('/')[1] || 'png'),
             seed: seedOut,
-            width: ar.width,
-            height: ar.height,
+            width: dims.width || ar.width,
+            height: dims.height || ar.height,
+            byteSize: outBuf.length,
           }],
         };
       },
@@ -918,7 +954,7 @@ function createImageEngine(deps = {}) {
       return { ok: false, statusCode: 400, error: safety.reason, code: 'unsafe_or_invalid_prompt' };
     }
 
-    const parsedRef = parseBase64Image(input.sourceImage || input.sourceImageBase64 || '');
+    const parsedRef = parseBase64Image(input.sourceImage || input.referenceImage || input.sourceImageBase64 || '');
     if (!parsedRef.ok) {
       return { ok: false, statusCode: 400, error: parsedRef.error, code: 'invalid_reference_image' };
     }
@@ -951,6 +987,19 @@ function createImageEngine(deps = {}) {
           negativePrompt: String(input.negativePrompt || '').trim(),
         };
 
+    // Optional mask image (for inpainting-capable providers) & multi-reference tracking
+    const parsedMask = input.maskImage ? parseBase64Image(input.maskImage) : { ok: true, base64: null };
+    if (!parsedMask.ok) {
+      return { ok: false, statusCode: 400, code: 'invalid_mask', error: parsedMask.error || 'Invalid mask image.' };
+    }
+    const extraRefs = [];
+    if (Array.isArray(input.referenceImages)) {
+      for (const rawRef of input.referenceImages.slice(0, 4)) {
+        const pr = parseBase64Image(rawRef);
+        if (pr.ok && pr.base64) extraRefs.push({ mimeType: pr.mimeType || 'image/png', sizeBytes: Math.floor((pr.base64.length * 3) / 4) });
+      }
+    }
+
     const reqPayload = {
       prompt: enhancedObj.enhanced,
       originalPrompt: rawPrompt,
@@ -961,6 +1010,7 @@ function createImageEngine(deps = {}) {
       count,
       seed: input.seed !== undefined && input.seed !== '' && input.seed !== null ? Number(input.seed) : undefined,
       sourceImageBase64: parsedRef.base64,
+      maskImageBase64: parsedMask.base64,
       denoisingStrength: input.denoisingStrength,
       editOp,
     };
@@ -1021,9 +1071,30 @@ function createImageEngine(deps = {}) {
         st.state = 'available';
         st.cooldownUntil = null;
         if (result.status === 'done' && Array.isArray(result.images)) {
+          result.images = result.images.map((im) => {
+            let w = im.width || 0;
+            let h = im.height || 0;
+            let bytes = im.byteSize || 0;
+            let fmt = im.format || '';
+            if (typeof im.url === 'string' && im.url.startsWith('data:image/')) {
+              const b64Part = im.url.split(',')[1] || '';
+              const buf = Buffer.from(b64Part, 'base64');
+              const d = getImageDimensionsFromBuffer(buf);
+              if (d.width) w = d.width;
+              if (d.height) h = d.height;
+              if (d.format !== 'unknown') fmt = d.format;
+              bytes = buf.length;
+            }
+            const arCheck = computeAspectRatioInfo(w, h, aspectRatio);
+            return { ...im, width: w, height: h, format: fmt || im.format || 'png', byteSize: bytes, ...arCheck };
+          });
           st.totalImagesGenerated += result.images.length;
         }
         attempts.push({ provider: adapter.id, ok: true, status: result.status, latencyMs });
+        const hasInpaint = Boolean(adapter.capabilities && adapter.capabilities.inpainting);
+        const maskNote = parsedMask.base64 && !hasInpaint
+          ? `Provider "${adapter.id}" does not support native pixel-level mask inpainting; mask was not applied strictly (use a local SD server via LOCAL_IMAGE_URL for exact masked inpainting).`
+          : null;
         return {
           ok: true,
           ...result,
@@ -1038,11 +1109,13 @@ function createImageEngine(deps = {}) {
           editOp,
           latencyMs,
           freeOnlyEnforced: true,
-          editLimitationNote: isEdit && editOp === 'object_removal'
+          referenceCount: (parsedRef.base64 ? 1 : 0) + extraRefs.length,
+          maskAppliedNatively: Boolean(parsedMask.base64 && hasInpaint),
+          editLimitationNote: maskNote || (isEdit && editOp === 'object_removal'
             ? 'Free community img2img approximates edits globally rather than pixel-perfect masked object removal.'
             : (isEdit && editOp === 'background_replacement'
               ? 'Free img2img re-renders the whole frame guided by your reference image; results may vary around subject edges.'
-              : null),
+              : null)),
           attempts,
         };
       } catch (err) {
@@ -1128,7 +1201,24 @@ async function handler(req, res) {
         return res.status(400).json({ ok: false, error: 'Invalid or disallowed image URL.' });
       }
       try {
-        const upRes = await fetch(rawUrl, { method: 'GET' });
+        let currentUrl = rawUrl;
+        let upRes = null;
+        for (let hop = 0; hop < 4; hop++) {
+          if (!isSafeDownloadUrl(currentUrl)) {
+            return res.status(400).json({ ok: false, error: 'Redirect target disallowed by SSRF policy.' });
+          }
+          upRes = await fetch(currentUrl, { method: 'GET', redirect: 'manual' });
+          if (upRes.status >= 300 && upRes.status < 400) {
+            const loc = upRes.headers && upRes.headers.get('location');
+            if (!loc) return res.status(502).json({ ok: false, error: 'Invalid redirect from image host.' });
+            currentUrl = new URL(loc, currentUrl).toString();
+            continue;
+          }
+          break;
+        }
+        if (!upRes || (upRes.status >= 300 && upRes.status < 400)) {
+          return res.status(400).json({ ok: false, error: 'Too many redirects or disallowed redirect target.' });
+        }
         if (!upRes.ok) {
           return res.status(502).json({ ok: false, error: `Could not fetch image (HTTP ${upRes.status}).` });
         }
@@ -1154,7 +1244,7 @@ async function handler(req, res) {
         return res.status(502).json({ ok: false, error: 'Failed to download provider-hosted image.' });
       }
     }
-    return res.status(200).json(defaultEngine.getSnapshot());
+    return res.status(200).json({ ok: true, freeOnly: true, freeOnlyEnforced: true, ...defaultEngine.getSnapshot() });
   }
 
   if (req.method !== 'POST') {
@@ -1262,5 +1352,6 @@ module.exports.getPromptConfigCatalog = getPromptConfigCatalog;
 module.exports.EXHAUSTED_MESSAGE = EXHAUSTED_MESSAGE;
 module.exports.scrubSecrets = scrubSecrets;
 module.exports.getImageDimensionsFromBuffer = getImageDimensionsFromBuffer;
+module.exports.computeAspectRatioInfo = computeAspectRatioInfo;
 module.exports.isSafeDownloadUrl = isSafeDownloadUrl;
 module.exports.sanitizeDownloadFilename = sanitizeDownloadFilename;

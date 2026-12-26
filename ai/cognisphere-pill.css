@@ -3461,40 +3461,32 @@ body.cogni-split-mode .cogni-page-slide-frame:not([data-active="true"]) {
 }
 
 .cogni-user-meta-bar {
-  display: none;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 5px;
-  max-width: 94%;
-  background: #1a1d26;
-  border: 1px solid rgba(96, 165, 250, 0.28);
-  border-radius: 11px;
-  padding: 6px 9px;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
-  animation: cogniMetaFadeIn 0.16s ease;
-}
-
-.cogni-msg.user.show-meta .cogni-user-meta-bar {
   display: flex;
-}
-
-@keyframes cogniMetaFadeIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  max-width: 100%;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0 2px;
+  box-shadow: none;
 }
 
 .cogni-user-meta-stamp {
-  font-size: 10px;
-  color: #94a3b8;
-  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+  color: #787880;
+  font-family: inherit;
   white-space: nowrap;
 }
 
 .cogni-user-meta-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 2px;
 }
 
 .cogni-msg-act-btn {
@@ -4506,15 +4498,16 @@ body.cogni-split-mode .cogni-page-slide-frame:not([data-active="true"]) {
   font-weight: 600;
 }
 
-/* Compact Diagram Card (Zero Title Bar / Zero Unnecessary Toolbar Controls) */
+/* Compact Mini Diagram Card (Entire diagram visible inline; click to expand full view) */
 .cogni-diagram-card {
   margin: 8px 0;
   background: #12141a;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 12px;
-  padding: 6px;
+  padding: 8px;
   overflow: hidden;
-  max-width: 100%;
+  max-width: min(100%, 420px);
+  max-height: 244px;
   box-sizing: border-box;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.26);
@@ -4527,14 +4520,17 @@ body.cogni-split-mode .cogni-page-slide-frame:not([data-active="true"]) {
 
 .cogni-diagram-stage {
   overflow: hidden;
+  max-height: 226px;
   display: flex;
   justify-content: center;
   align-items: center;
 }
 
 .cogni-diagram-stage svg {
-  max-width: 100%;
-  height: auto;
+  max-width: 100% !important;
+  max-height: 218px !important;
+  width: auto !important;
+  height: auto !important;
   display: block;
 }
 
@@ -4545,7 +4541,7 @@ body.cogni-split-mode .cogni-page-slide-frame:not([data-active="true"]) {
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 12px;
   overflow: hidden;
-  max-width: 100%;
+  max-width: min(100%, 420px);
   box-sizing: border-box;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
@@ -4553,7 +4549,7 @@ body.cogni-split-mode .cogni-page-slide-frame:not([data-active="true"]) {
 
 .cogni-map-canvas {
   width: 100%;
-  height: 196px;
+  height: 168px;
   background: #11151d;
   position: relative;
 }

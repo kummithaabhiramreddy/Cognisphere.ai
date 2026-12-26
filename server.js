@@ -4,6 +4,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const ROOT_DIR = __dirname;
 
@@ -48,6 +49,11 @@ const apiHandlers = {
   '/api/memory': require('./ai/memory.js'),
   '/api/multimodal': require('./ai/multimodal.js'),
   '/api/agent': require('./ai/agent.js'),
+  '/api/storage': require('./ai/storage.js'),
+  '/api/files': require('./ai/file-ops.js'),
+  '/api/auth': require('./ai/auth.js'),
+  '/api/orchestrate': require('./ai/orchestrator.js'),
+  '/api/visual-inspect': require('./ai/visual-inspect.js'),
 };
 
 const MIME_TYPES = {
@@ -75,6 +81,7 @@ const PUBLIC_AI_FILES = new Set([
   'cognisphere-pill.js',
   'cognisphere-pill.css',
   'cogni-core.js',
+  'multi-question.js',
   'cognisphere-icon.svg',
 ]);
 
@@ -225,7 +232,7 @@ function serveStaticFile(req, res, pathname) {
   }
 
   // Block direct static access to server/api/config files
-  const blockedTop = new Set(['api', 'server.js', 'package.json', 'package-lock.json', 'vercel.json', 'README.md']);
+  const blockedTop = new Set(['api', 'data', 'server.js', 'package.json', 'package-lock.json', 'vercel.json', 'README.md']);
   if (blockedTop.has(parts[0])) {
     res.statusCode = 403;
     res.end('Forbidden');
@@ -247,15 +254,35 @@ function serveStaticFile(req, res, pathname) {
       return;
     }
     const ext = path.extname(filePath).toLowerCase();
+    const etag = `W/"${stats.size.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}"`;
+    const isCodeAsset = ext === '.html' || ext === '.css' || ext === '.js' || ext === '.mjs';
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', isCodeAsset ? 'no-cache' : 'public, max-age=300');
+    if (req.headers['if-none-match'] === etag) {
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
+
     res.statusCode = 200;
     res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
-    res.setHeader('Cache-Control', (ext === '.html' || ext === '.css' || ext === '.js') ? 'no-cache' : 'public, max-age=300');
+
+    const compressible = stats.size >= 1024 && (isCodeAsset || ext === '.json' || ext === '.svg' || ext === '.md' || ext === '.txt');
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
     const stream = fs.createReadStream(filePath);
     stream.on('error', () => {
       if (!res.headersSent) res.statusCode = 500;
       res.end('Internal server error');
     });
-    stream.pipe(res);
+    if (compressible && /\bgzip\b/i.test(acceptEnc)) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      const gz = zlib.createGzip({ level: 6 });
+      gz.on('error', () => { if (!res.writableEnded) res.end(); });
+      stream.pipe(gz).pipe(res);
+    } else {
+      stream.pipe(res);
+    }
   });
 }
 
@@ -271,16 +298,17 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || `${HOST}:${PORT}`}`);
   const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
 
-  // CORS support for API routes
+  // CORS support for API routes (uses explicit ALLOWED_ORIGIN allowlist in production)
   if (pathname.startsWith('/api/')) {
-    const allowedOrigin = process.env.ALLOWED_ORIGIN || '*';
-    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, x-cogni-user-id');
+    const authMod = require('./ai/auth.js');
+    const corsOk = authMod.applyCors(req, res, 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') {
-      res.statusCode = 204;
+      res.statusCode = corsOk ? 204 : 403;
       res.end();
       return;
+    }
+    if (!corsOk) {
+      return authMod.sendSafeError(res, 403, 'cors_denied', 'Origin not allowed.', false);
     }
   }
 

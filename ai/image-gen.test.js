@@ -117,8 +117,8 @@ async function runTests() {
     try {
       const engine = createImageEngine({
         fetch: async (url) => {
-          assert.ok(url.includes('integrate.api.nvidia.com/v1/images/generations'));
-          return makeRes({ data: [{ b64_json: 'iVBORw0KGgo=' }] });
+          assert.ok(url.includes('ai.api.nvidia.com/v1/genai/'));
+          return makeRes({ artifacts: [{ base64: 'iVBORw0KGgo=', seed: 42 }] });
         },
       });
       const out = await engine.generateImage({ prompt: 'Minimalist watch', style: 'product' });

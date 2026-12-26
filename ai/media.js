@@ -167,6 +167,51 @@ async function searchProducts(query, limit = 5) {
   return out;
 }
 
+async function searchDuckDuckGoImages(searchQuery, limit = 6) {
+  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  try {
+    const p = await fetch(`https://duckduckgo.com/?q=${encodeURIComponent(searchQuery)}&iax=images&ia=images`, {
+      headers: { 'User-Agent': UA, Accept: 'text/html' },
+      signal: AbortSignal.timeout(TIMEOUT),
+    });
+    if (!p.ok) return [];
+    const pHtml = await p.text();
+    // Never bypass CAPTCHAs or anti-bot challenges
+    if (!pHtml || /anomaly-modal|cc=botnet|captcha-form|verify you are human|challenge-form/i.test(pHtml)) return [];
+    const vqdM = pHtml.match(/vqd=(?:['"]?)([0-9-]+)(?:['"]?)/i) || pHtml.match(/"vqd":"([0-9-]+)"/i);
+    if (!vqdM) return [];
+    const ir = await fetch(`https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(searchQuery)}&vqd=${encodeURIComponent(vqdM[1])}&f=,,,&p=1`, {
+      headers: { 'User-Agent': UA, Referer: 'https://duckduckgo.com/', Accept: 'application/json' },
+      signal: AbortSignal.timeout(TIMEOUT),
+    });
+    if (!ir.ok) return [];
+    const ij = await ir.json();
+    const out = [];
+    for (const x of (Array.isArray(ij && ij.results) ? ij.results : []).slice(0, Math.max(limit * 2, 12))) {
+      const thumb = String(x && x.thumbnail || '').trim();
+      const orig = String(x && x.image || thumb).trim();
+      const pageUrl = String(x && x.url || '').trim();
+      if (!/^https:\/\//i.test(thumb)) continue;
+      if (/(?:youtube\.com|youtu\.be|ytimg\.com)/i.test(pageUrl) || /ytimg\.com/i.test(orig)) continue;
+      let sourceHost = 'Web Search';
+      try { sourceHost = new URL(pageUrl || orig).hostname.replace(/^www\./, ''); } catch {}
+      out.push({
+        title: String(x.title || searchQuery).slice(0, 95),
+        thumb,
+        orig: /^https:\/\//i.test(orig) ? orig : thumb,
+        width: Number(x.width) || 0,
+        height: Number(x.height) || 0,
+        source: sourceHost,
+        sourceUrl: /^https?:\/\//i.test(pageUrl) ? pageUrl : orig,
+        attribution: sourceHost,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 async function searchImages(query, limit = 4, intentOverride = null) {
   const intent = intentOverride || CogniCore.classifyVisualIntent(query);
   const searchQuery = intent.imageQuery || query;
@@ -310,6 +355,12 @@ async function searchImages(query, limit = 4, intentOverride = null) {
         attribution: 'Wikimedia Commons'
       });
     });
+  }
+
+  // Real online web image search fallback (for colleges, campuses, institutions, products, etc.)
+  if (candidates.length < limit) {
+    const ddgImgs = await searchDuckDuckGoImages(searchQuery, Math.max(limit + 2, 6));
+    ddgImgs.forEach(item => pushImg(item));
   }
 
   candidates.sort((a, b) => (b.relevanceScore || 0) - (a.relevanceScore || 0));

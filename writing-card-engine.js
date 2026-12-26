@@ -281,51 +281,180 @@
     return /^\s*(?:flowchart|graph\s+(?:TD|TB|BT|RL|LR)|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|pie\s|mindmap|gitGraph)\b/m.test(String(text || ''));
   }
 
-  async function renderMermaidIntoCard(card, rawCode) {
-    const body = card.querySelector('.cs-wce-diagram-body');
-    if (!body) return;
-    const mermaid = await loadMermaid();
-    if (!mermaid || typeof mermaid.render !== 'function') {
-      body.innerHTML = `<div class="cs-wce-note">Diagram renderer unavailable offline — click <strong>Source</strong> to view Mermaid code.</div>`;
-      return;
-    }
-    try {
-      const id = `csMermaid_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-      const out = await mermaid.render(id, String(rawCode || '').trim());
-      if (out && out.svg) {
-        body.innerHTML = out.svg;
-        card.dataset.svgReady = '1';
-      } else {
-        throw new Error('Empty SVG');
+  function renderSimpleMermaidFallbackSvg(rawCode) {
+    const lines = String(rawCode || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const nodes = new Map(); // id -> label
+    const edges = [];
+    const cleanLbl = (s) => String(s || '').replace(/^["'\s]+|["'\s]+$/g, '').replace(/<br\s*\/?>/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 42);
+    const parseTok = (tok) => {
+      const t = String(tok || '').trim().replace(/;$/, '');
+      const m = t.match(/^([A-Za-z][A-Za-z0-9_-]{0,28})\s*(?:\(\(([^)]+)\)\)|\[\[([^\]]+)\]\]|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})?$/);
+      if (!m) return null;
+      const id = m[1];
+      const lbl = cleanLbl(m[2] || m[3] || m[4] || m[5] || m[6] || '');
+      return { id, label: lbl || null };
+    };
+    let vertical = false;
+    for (const line of lines) {
+      if (line.startsWith('%%')) continue;
+      const dirM = line.match(/^(?:flowchart|graph)\s+(TD|TB|BT|RL|LR)\b/i);
+      if (dirM) { vertical = /^(TD|TB|BT)$/i.test(dirM[1]); continue; }
+      if (/^(?:subgraph|end|style|classDef|class|linkStyle)\b/i.test(line)) continue;
+      const em = line.match(/^(.+?)\s*(?:--+>\s*\|([^|]+)\||--\s+([^->]+?)\s*-->|--+>|==+>|-\.+->)\s*(.+?)\s*;?$/);
+      if (em) {
+        const a = parseTok(em[1]);
+        const b = parseTok(em[4]);
+        if (a && b) {
+          if (!nodes.has(a.id)) nodes.set(a.id, a.label || a.id);
+          else if (a.label && nodes.get(a.id) === a.id) nodes.set(a.id, a.label);
+          if (!nodes.has(b.id)) nodes.set(b.id, b.label || b.id);
+          else if (b.label && nodes.get(b.id) === b.id) nodes.set(b.id, b.label);
+          edges.push({ from: a.id, to: b.id, label: cleanLbl(em[2] || em[3] || '') });
+        }
+        continue;
       }
-    } catch {
-      body.innerHTML = `<div class="cs-wce-note">Could not render this diagram syntax — click <strong>Source</strong> to inspect it.</div>`;
+      const solo = parseTok(line);
+      if (solo && solo.label && !nodes.has(solo.id)) nodes.set(solo.id, solo.label);
     }
+    if (nodes.size < 2) return '';
+    const list = Array.from(nodes.entries());
+    const nW = 168, nH = 48, gap = 38, pad = 28;
+    const pos = new Map();
+    let W, H;
+    if (vertical) {
+      W = Math.max(360, nW + pad * 2 + 80);
+      H = pad * 2 + list.length * nH + (list.length - 1) * gap;
+      list.forEach(([id], i) => pos.set(id, { x: (W - nW) / 2, y: pad + i * (nH + gap), i }));
+    } else {
+      const cols = Math.min(4, list.length);
+      const rows = Math.ceil(list.length / cols);
+      W = pad * 2 + cols * nW + (cols - 1) * gap;
+      H = pad * 2 + rows * nH + (rows - 1) * (gap + 14);
+      list.forEach(([id], i) => {
+        const r = Math.floor(i / cols), c = i % cols;
+        pos.set(id, { x: pad + c * (nW + gap), y: pad + r * (nH + gap + 14), i });
+      });
+    }
+    const mid = `csFbArr_${Math.floor(Math.random() * 1e6)}`;
+    const edgeSvg = edges.map((e) => {
+      const a = pos.get(e.from), b = pos.get(e.to);
+      if (!a || !b) return '';
+      const x1 = vertical ? a.x + nW / 2 : a.x + nW;
+      const y1 = vertical ? a.y + nH : a.y + nH / 2;
+      const x2 = vertical ? b.x + nW / 2 : b.x - 2;
+      const y2 = vertical ? b.y - 2 : b.y + nH / 2;
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#8B93A7" stroke-width="1.6" marker-end="url(#${mid})"/>`;
+    }).join('');
+    const nodeSvg = list.map(([id, label]) => {
+      const p = pos.get(id);
+      const short = label.length > 22 ? `${label.slice(0, 21)}…` : label;
+      return `<g transform="translate(${p.x},${p.y})"><rect width="${nW}" height="${nH}" rx="10" fill="#1E222B" stroke="#5A6378" stroke-width="1.25"/><text x="${nW / 2}" y="${nH / 2 + 4}" text-anchor="middle" fill="#F4F4F5" font-size="11.5" font-weight="500" font-family="Inter,system-ui,sans-serif">${esc(short)}</text></g>`;
+    }).join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Architecture Diagram"><defs><marker id="${mid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L7,4 L0,7 z" fill="#8B93A7"/></marker></defs>${edgeSvg}${nodeSvg}</svg>`;
   }
 
-  function openSvgInLightbox(svgEl, title) {
+  async function renderMermaidIntoContainer(containerEl, rawCode, cardEl) {
+    if (!containerEl) return;
+    const code = String(rawCode || '').trim();
+    if (!code) return;
+    containerEl.innerHTML = `<div class="cs-wce-note">Rendering diagram…</div>`;
+    const mermaid = await loadMermaid();
+    if (mermaid && typeof mermaid.render === 'function') {
+      try {
+        const id = `csMermaid_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+        const out = await mermaid.render(id, code);
+        if (out && out.svg) {
+          containerEl.innerHTML = out.svg;
+          if (cardEl) cardEl.dataset.svgReady = '1';
+          return;
+        }
+      } catch {
+        // fall through to native SVG fallback
+      }
+    }
+    const fallbackSvg = renderSimpleMermaidFallbackSvg(code);
+    if (fallbackSvg) {
+      containerEl.innerHTML = fallbackSvg;
+      if (cardEl) cardEl.dataset.svgReady = '1';
+      return;
+    }
+    containerEl.innerHTML = `<pre class="cs-wce-mermaid-src" style="display:block;border-top:none;"><code>${esc(code)}</code></pre>`;
+  }
+
+  async function renderMermaidIntoCard(card, rawCode) {
+    const body = card.querySelector('.cs-wce-diagram-body');
+    return renderMermaidIntoContainer(body, rawCode, card);
+  }
+
+  function openSvgInLightbox(svgEl, title, opts = {}) {
     if (!svgEl) return;
+    const rawSvgHtml = typeof svgEl === 'string' ? svgEl : svgEl.outerHTML;
+    const initZoom = typeof opts.initialZoom === 'number' ? opts.initialZoom : 1;
     document.getElementById('csWceSvgLightbox')?.remove();
     const bd = document.createElement('div');
     bd.id = 'csWceSvgLightbox';
-    bd.className = 'cs-wce-lightbox';
+    bd.className = 'cpd-fs-modal cs-wce-unified-lb';
+    bd.setAttribute('role', 'dialog');
+    bd.setAttribute('aria-modal', 'true');
     bd.innerHTML = `
-      <div class="cs-wce-lightbox-bar">
-        <span>${esc(title || 'Visual')}</span>
-        <div style="display:flex;gap:8px;">
-          <button type="button" class="cs-wce-btn" data-lb-act="dl">Download SVG</button>
-          <button type="button" class="cs-wce-btn" data-lb-act="close">Close ×</button>
+      <div class="cpd-fs-bar">
+        <span class="cpd-fs-title">${esc(title || 'Visual')}</span>
+        <div class="cpd-fs-controls">
+          <button type="button" class="cpd-fs-btn" data-lb-act="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+          <button type="button" class="cpd-fs-btn cpd-fs-pct" data-lb-act="zoom-reset" title="Reset zoom (100%)">100%</button>
+          <button type="button" class="cpd-fs-btn" data-lb-act="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+          <button type="button" class="cpd-fs-btn" data-lb-act="dl" title="Download SVG">Download</button>
+          <button type="button" class="cpd-fs-btn cpd-fs-close" data-lb-act="close" aria-label="Close">✕</button>
         </div>
       </div>
-      <div class="cs-wce-lightbox-stage">${svgEl.outerHTML}</div>
+      <div class="cpd-fs-canvas"><div class="cpd-fs-inner" data-czp-target>${rawSvgHtml}</div></div>
     `;
-    const closeLb = () => { bd.remove(); document.removeEventListener('keydown', onEsc); };
-    const onEsc = (e) => { if (e.key === 'Escape') closeLb(); };
-    bd.addEventListener('click', (e) => { if (e.target === bd) closeLb(); });
+    const canvasEl = bd.querySelector('.cpd-fs-canvas');
+    const inner = bd.querySelector('.cpd-fs-inner');
+    const pctBtn = bd.querySelector('.cpd-fs-pct');
+    const svgClone = inner.querySelector('svg');
+    if (svgClone) {
+      svgClone.style.maxWidth = '100%';
+      svgClone.style.width = 'min(760px, 90vw)';
+      svgClone.style.height = 'auto';
+      svgClone.style.display = 'block';
+    }
+    const persistState = (z) => {
+      if (window.CogniZoomPan && window.CogniZoomPan.saveExpanded) {
+        window.CogniZoomPan.saveExpanded('wce_svg', { title: title || 'Visual', svgHtml: rawSvgHtml, zoom: z });
+      }
+    };
+    persistState(initZoom);
+    const zp = window.CogniZoomPan
+      ? window.CogniZoomPan.attach(canvasEl, {
+          getTarget: () => inner,
+          getPctEl: () => pctBtn,
+          initialZoom: initZoom,
+          onChange: (z) => persistState(z),
+        })
+      : null;
+    const closeLb = () => {
+      if (zp) zp.destroy();
+      bd.remove();
+      document.removeEventListener('keydown', onEsc);
+      if (window.CogniZoomPan && window.CogniZoomPan.clearExpanded) {
+        window.CogniZoomPan.clearExpanded('wce_svg');
+      }
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') closeLb();
+      else if (e.key === '+' || e.key === '=') { if (zp) zp.step(0.25); }
+      else if (e.key === '-' || e.key === '_') { if (zp) zp.step(-0.25); }
+      else if (e.key === '0') { if (zp) zp.reset(); }
+    };
+    canvasEl.addEventListener('click', (e) => { if (e.target === canvasEl && (!zp || zp.state.zoom <= 1.01)) closeLb(); });
+    bd.querySelector('[data-lb-act="zoom-out"]').addEventListener('click', () => { if (zp) zp.step(-0.25); });
+    bd.querySelector('[data-lb-act="zoom-in"]').addEventListener('click', () => { if (zp) zp.step(0.25); });
+    bd.querySelector('[data-lb-act="zoom-reset"]').addEventListener('click', () => { if (zp) zp.reset(); });
     bd.querySelector('[data-lb-act="close"]').addEventListener('click', closeLb);
     bd.querySelector('[data-lb-act="dl"]').addEventListener('click', () => {
       const slug = String(title || 'diagram').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'diagram';
-      triggerBlobDownload(svgEl.outerHTML, `${slug}.svg`, 'image/svg+xml;charset=utf-8');
+      triggerBlobDownload(rawSvgHtml, `${slug}.svg`, 'image/svg+xml;charset=utf-8');
       notify(`Downloaded ${slug}.svg`);
     });
     document.addEventListener('keydown', onEsc);
@@ -392,24 +521,7 @@
     const body = document.createElement('div');
     body.className = 'cs-wce-formula-body cs-wce-formula-flat-body';
     body.appendChild(node);
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'cs-wce-flat-copy-btn';
-    copyBtn.dataset.act = 'copy-formula';
-    copyBtn.title = 'Copy Formula';
-    copyBtn.setAttribute('aria-label', 'Copy Formula');
-    copyBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-    copyBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      try {
-        await navigator.clipboard.writeText(rawLatex);
-        notify('Formula copied');
-      } catch {
-        notify('Copy failed');
-      }
-    });
     wrap.appendChild(body);
-    wrap.appendChild(copyBtn);
     return wrap;
   }
 
@@ -557,7 +669,29 @@
     });
   }
 
+  function hydrateCogniDiagramCards(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('.cogni-diagram-card[data-mermaid-src]').forEach((card) => {
+      if (card.dataset.wceHydrated) return;
+      const inner = card.querySelector('.cogni-diagram-zoom-inner') || card.querySelector('.cogni-diagram-stage') || card;
+      if (inner.querySelector('svg')) {
+        card.dataset.wceHydrated = '1';
+        card.dataset.svgReady = '1';
+        return;
+      }
+      const rawSrc = card.getAttribute('data-mermaid-src') || '';
+      if (!rawSrc.trim()) {
+        card.dataset.wceHydrated = '1';
+        card.style.display = 'none';
+        return;
+      }
+      card.dataset.wceHydrated = '1';
+      renderMermaidIntoContainer(inner, rawSrc, card);
+    });
+  }
+
   function enhanceMermaidCards(root) {
+    hydrateCogniDiagramCards(root);
     root.querySelectorAll('.cogni-code-card:not(.is-output)').forEach((card) => {
       if (card.dataset.wceMermaidChecked) return;
       const lang = (card.querySelector('.cogni-code-card-lang span')?.textContent || '').trim().toLowerCase();
@@ -741,6 +875,40 @@
     enhanceChartCards(root);
     enhanceMermaidCards(root);
     enhanceCodeCardDownloads(root);
+  }
+
+  // Automatically hydrate any .cogni-diagram-card[data-mermaid-src] rendered by chat or restored from history
+  if (typeof document !== 'undefined') {
+    let diagTimer = null;
+    const runHydrate = () => {
+      const chatBody = document.getElementById('cogniAiChatBody');
+      if (chatBody) hydrateCogniDiagramCards(chatBody);
+    };
+    const restoreWceExpanded = () => {
+      if (window.CogniZoomPan && window.CogniZoomPan.readExpanded) {
+        const saved = window.CogniZoomPan.readExpanded();
+        if (saved && saved.kind === 'wce_svg' && saved.payload && saved.payload.svgHtml) {
+          if (!document.getElementById('csWceSvgLightbox')) {
+            openSvgInLightbox(saved.payload.svgHtml, saved.payload.title || 'Visual', {
+              initialZoom: typeof saved.payload.zoom === 'number' ? saved.payload.zoom : 1,
+            });
+          }
+          document.documentElement.classList.remove('cs-restoring-expand');
+        }
+      }
+    };
+    const watchDiagrams = () => {
+      runHydrate();
+      restoreWceExpanded();
+      const chatBody = document.getElementById('cogniAiChatBody');
+      if (!chatBody || typeof MutationObserver === 'undefined') return;
+      new MutationObserver(() => {
+        if (diagTimer) return;
+        diagTimer = setTimeout(() => { diagTimer = null; runHydrate(); }, 100);
+      }).observe(chatBody, { childList: true, subtree: true });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchDiagrams);
+    else setTimeout(watchDiagrams, 80);
   }
 
   window.CogniWritingCardEngine = {

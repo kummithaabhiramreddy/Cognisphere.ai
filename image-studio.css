@@ -23,7 +23,8 @@
 
 .cis-shell {
   width: min(1180px, 100%);
-  height: min(92vh, 92dvh);
+  height: min(92vh, calc(100% - 24px));
+  max-height: calc(100% - 24px);
   background: #101010;
   border: 1px solid #303030;
   border-radius: 18px;

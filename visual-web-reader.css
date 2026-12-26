@@ -1,0 +1,798 @@
+/* ==========================================================================
+   CogniSphere AI — Adaptive Compact Website Reader Styles (v7.0)
+   Borderless ChatGPT-style reading flow directly on dark chat background:
+     · Clean intro + immediate alert line when real defects exist
+     · Horizontal thumbnail-LEFT / content-RIGHT rows separated by thin dividers
+     · Zero outer cards, zero dashboard boxes, crisp rounded screenshot thumbs
+     · Collapsible technical audit drawer + plain numbered sources
+   ========================================================================== */
+
+.wir-report {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 780px;
+  min-width: 0;
+  color: #e4e4e7;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-size: 14.5px;
+  line-height: 1.6;
+  box-sizing: border-box;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.wir-report *,
+.wir-report *::before,
+.wir-report *::after {
+  box-sizing: border-box;
+}
+
+/* ── Live Progress ──────────────────────────────────────────────────────── */
+.wir-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  font-size: 13.5px;
+  color: #a1a1aa;
+}
+
+.wir-prog-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #60a5fa;
+  animation: wirPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes wirPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+/* ── Clean Borderless Intro ─────────────────────────────────────────────── */
+.wir-intro {
+  padding: 2px 0 14px;
+}
+
+.wir-intro-lead {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.62;
+  color: #f4f4f5;
+}
+
+.wir-intro-lead strong {
+  color: #ffffff;
+  font-weight: 650;
+}
+
+.wir-intro-meta {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: #9ca3af;
+}
+
+.wir-domain-link {
+  color: #d4d4d8;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.wir-domain-link:hover {
+  color: #ffffff;
+  border-bottom-color: #ffffff;
+}
+
+.wir-alert-line {
+  margin: 10px 0 0;
+  font-size: 13.2px;
+  color: #fde68a;
+}
+
+.wir-alert-line strong {
+  color: #fca5a5;
+}
+
+/* ── Subtle Extracted Key Facts Strip ───────────────────────────────────── */
+.wir-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.wir-fact-chip {
+  font-size: 11.6px;
+  line-height: 1.25;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+/* ── Related Online Sources ─────────────────────────────────────────────── */
+.wir-related {
+  padding: 10px 0 4px;
+}
+
+.wir-related-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.8px;
+  line-height: 1.6;
+  color: #a1a1aa;
+}
+
+.wir-related-list a {
+  color: #93c5fd;
+  text-decoration: none;
+}
+
+.wir-related-list a:hover {
+  text-decoration: underline;
+  color: #bfdbfe;
+}
+
+/* ── Section Headings ───────────────────────────────────────────────────── */
+.wir-section {
+  padding: 12px 0 6px;
+}
+
+.wir-h2 {
+  margin: 4px 0 8px;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  line-height: 1.3;
+}
+
+/* ── Thin-Divider Horizontal Rows (Screenshot LEFT / Content RIGHT) ────── */
+.wir-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.wir-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  scroll-margin-top: 24px;
+  transition: background 0.3s ease;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wir-row-top {
+  display: grid;
+  grid-template-columns: 152px minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  min-width: 0;
+}
+
+.wir-row-summary {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wir-row-lead {
+  margin: 0;
+  font-size: 13.8px;
+  line-height: 1.5;
+  color: #d4d4d8;
+}
+
+.wir-row-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.wir-detail-prose {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.62;
+  color: #d4d4d8;
+}
+
+.wir-detail-bullets {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13.8px;
+  line-height: 1.58;
+  color: #c8c8d0;
+}
+
+.wir-detail-bullets li + li {
+  margin-top: 4px;
+}
+
+.wir-synthesis {
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.wir-row:last-child {
+  border-bottom: none;
+}
+
+.wir-row.is-flash {
+  background: rgba(96, 165, 250, 0.08);
+  border-radius: 8px;
+}
+
+.wir-row-media {
+  width: 152px;
+  flex-shrink: 0;
+}
+
+.wir-plate-frame {
+  position: relative;
+  width: 152px;
+  height: 98px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: zoom-in;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+
+.wir-plate-frame:hover,
+.wir-plate-frame:focus-visible {
+  border-color: rgba(255, 255, 255, 0.42);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.wir-plate-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+}
+
+.wir-zoom-pill {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: #ffffff;
+  background: rgba(9, 9, 11, 0.72);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.wir-plate-frame:hover .wir-zoom-pill,
+.wir-plate-frame:focus-visible .wir-zoom-pill {
+  opacity: 1;
+}
+
+.wir-plate-frame.wir-no-shot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  font-size: 11.5px;
+  color: #71717a;
+}
+
+.wir-row-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wir-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.wir-row-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+  color: #ffffff;
+  line-height: 1.3;
+}
+
+.wir-inline-cite {
+  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+  color: #93c5fd;
+  text-decoration: none;
+  vertical-align: middle;
+}
+
+.wir-inline-cite:hover {
+  text-decoration: underline;
+  color: #bfdbfe;
+}
+
+.wir-row-path {
+  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+  color: #71717a;
+}
+
+.wir-row-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.56;
+  color: #d4d4d8;
+}
+
+.wir-row-bullets {
+  margin: 3px 0 0;
+  padding-left: 16px;
+  font-size: 13.2px;
+  line-height: 1.5;
+  color: #b4b4bc;
+}
+
+.wir-row-bullets li + li {
+  margin-top: 2px;
+}
+
+.wir-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 3px;
+}
+
+.wir-row-shots {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wir-inline-shot {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #93c5fd;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wir-inline-shot:hover {
+  color: #bfdbfe;
+  text-decoration: underline;
+}
+
+.wir-row-note {
+  font-size: 12px;
+  color: #8b8b96;
+}
+
+.wir-row-warn {
+  margin: 2px 0 0;
+  font-size: 12px;
+  font-style: italic;
+  color: #8b8b96;
+}
+
+/* ── Key Findings Section (Upfront, Compact, Divider-only) ──────────────── */
+.wir-good-line {
+  margin: 2px 0 10px;
+  font-size: 13.4px;
+  color: #bbf7d0;
+}
+
+.wir-good-line strong {
+  color: #86efac;
+}
+
+.wir-findings-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.wir-finding-item {
+  padding: 11px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.wir-finding-item:last-child {
+  border-bottom: none;
+}
+
+.wir-finding-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.wir-sev {
+  font-family: 'DM Mono', monospace;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-weight: 500;
+}
+
+.wir-sev.is-high { color: #fca5a5; background: rgba(248, 113, 113, 0.14); }
+.wir-sev.is-medium { color: #fde68a; background: rgba(250, 204, 21, 0.12); }
+.wir-sev.is-low { color: #bae6fd; background: rgba(56, 189, 248, 0.12); }
+
+.wir-finding-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.wir-finding-desc {
+  margin: 0;
+  font-size: 13.3px;
+  line-height: 1.5;
+  color: #c4c4cc;
+}
+
+.wir-finding-desc strong {
+  color: #e4e4e7;
+}
+
+.wir-finding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 5px;
+}
+
+.wir-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: 12px;
+  color: #93c5fd;
+  cursor: pointer;
+}
+
+.wir-link-btn:hover {
+  color: #bfdbfe;
+  text-decoration: underline;
+}
+
+.wir-muted-line {
+  margin: 4px 0;
+  font-size: 13.2px;
+  color: #9ca3af;
+}
+
+/* ── Collapsible Technical Audit Drawer ─────────────────────────────────── */
+.wir-details {
+  margin: 14px 0 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.wir-details-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #d4d4d8;
+  user-select: none;
+}
+
+.wir-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.wir-details-summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 6px;
+  color: #9ca3af;
+  transition: transform 0.14s ease;
+}
+
+.wir-details[open] .wir-details-summary::before {
+  transform: rotate(90deg);
+}
+
+.wir-details-summary:hover {
+  color: #ffffff;
+}
+
+.wir-details-meta {
+  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+  font-weight: 400;
+  color: #8b8b96;
+}
+
+.wir-details-body {
+  padding: 4px 0 18px;
+}
+
+.wir-toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.wir-toc-link {
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: #a1a1aa;
+  text-decoration: none;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.wir-toc-link:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.wir-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wir-btn {
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: transparent;
+  color: #e4e4e7;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.wir-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.wir-btn.is-primary {
+  background: #f4f4f5;
+  border-color: #f4f4f5;
+  color: #09090b;
+  font-weight: 600;
+}
+
+.wir-sub-block {
+  padding: 14px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.wir-sub-block:first-of-type {
+  border-top: none;
+}
+
+.wir-sub-h {
+  margin: 0 0 8px;
+  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #9ca3af;
+}
+
+.wir-diagram-box {
+  margin: 8px 0 12px;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  overflow-x: auto;
+}
+
+.wir-diagram-box svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.wir-table-wrap {
+  overflow-x: auto;
+  margin: 6px 0;
+}
+
+.wir-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.6px;
+}
+
+.wir-table th {
+  text-align: left;
+  padding: 7px 10px 7px 0;
+  color: #a1a1aa;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.wir-table td {
+  padding: 7px 10px 7px 0;
+  color: #d4d4d8;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  vertical-align: top;
+}
+
+.wir-status {
+  font-family: 'DM Mono', monospace;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.wir-status.is-pass { color: #86efac; background: rgba(74, 222, 128, 0.12); }
+.wir-status.is-fail { color: #fca5a5; background: rgba(248, 113, 113, 0.14); }
+.wir-status.is-block { color: #fde68a; background: rgba(250, 204, 21, 0.12); }
+.wir-status.is-skip { color: #a1a1aa; background: rgba(255, 255, 255, 0.06); }
+
+.wir-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13.2px;
+  line-height: 1.56;
+  color: #d4d4d8;
+}
+
+.wir-plain-link {
+  color: #93c5fd;
+  text-decoration: none;
+}
+
+.wir-plain-link:hover {
+  text-decoration: underline;
+}
+
+/* ── Plain Numbered Sources & References ────────────────────────────────── */
+.wir-sources {
+  padding: 12px 0 4px;
+}
+
+.wir-sources-h {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #9ca3af;
+  margin-bottom: 6px;
+}
+
+.wir-sources-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.8px;
+  line-height: 1.6;
+  color: #a1a1aa;
+}
+
+.wir-sources-list a {
+  color: #93c5fd;
+  text-decoration: none;
+}
+
+.wir-sources-list a:hover {
+  text-decoration: underline;
+  color: #bfdbfe;
+}
+
+.wir-src-dom {
+  color: #71717a;
+}
+
+.wir-callout.is-warn {
+  padding: 10px 14px;
+  border-left: 3px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 13.5px;
+  color: #fde68a;
+  border-radius: 0 8px 8px 0;
+}
+
+/* ── Keep Compact Horizontal Top Row + Full-Width Details on Phones Too ─── */
+@media (max-width: 640px) {
+  .wir-report {
+    font-size: 13.5px;
+    max-width: 100%;
+  }
+
+  .wir-intro-lead {
+    font-size: 13.8px;
+    overflow-wrap: break-word;
+  }
+
+  .wir-h2 {
+    font-size: 15.2px;
+  }
+
+  .wir-row {
+    gap: 8px;
+    padding: 13px 0;
+  }
+
+  .wir-row-top {
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+  }
+
+  .wir-row-media,
+  .wir-plate-frame {
+    width: 96px;
+    height: 60px;
+    border-radius: 10px;
+  }
+
+  .wir-row-title {
+    font-size: 14px;
+    overflow-wrap: break-word;
+  }
+
+  .wir-row-lead {
+    font-size: 12.8px;
+    line-height: 1.44;
+    overflow-wrap: break-word;
+  }
+
+  .wir-detail-prose {
+    font-size: 13.2px;
+    line-height: 1.54;
+    overflow-wrap: break-word;
+  }
+
+  .wir-detail-bullets {
+    font-size: 12.8px;
+    line-height: 1.5;
+    padding-left: 16px;
+    overflow-wrap: break-word;
+  }
+}
+
+@media (max-width: 390px) {
+  .wir-row-top {
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .wir-row-media,
+  .wir-plate-frame {
+    width: 84px;
+    height: 54px;
+    border-radius: 9px;
+  }
+}

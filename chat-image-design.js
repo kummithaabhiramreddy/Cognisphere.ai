@@ -19,7 +19,9 @@
   const VARIATION_RE = /^(?:please\s+)?(?:generate|create|make|give\s+me|try|show\s+me)\s+(?:another|one\s+more|a\s+new|a\s+different)\s+(?:variation|version|take|option|render|image)\b/i;
   const EDIT_ACTION_RE = /\b(?:change|replace|swap|switch|remove|erase|delete|add|put|give|turn|convert|transform|restore|edit|modify|recolor|brighten|darken|sharpen|blur|zoom)\b/i;
   const EDIT_VISUAL_TARGET_RE = /\b(?:background|foreground|sky|eyes?|hair|face|glasses|sunglasses|hat|jacket|shirt|dress|coat|outfit|clothes|clothing|color|colors|colour|lighting|light|sunset|sunrise|night|day|rain|snow|forest|park|beach|city|room|lab|laboratory|realistic|photorealistic|cinematic|anime|cartoon|3d|style|mood|smile|expression|pose|object|person|people|text|watermark|shadows?|glow|golden[- ]hour|blue[- ]hour|neon|its|his|her|their|it|this\s+image|the\s+image|this\s+photo|the\s+photo|my\s+photo|robot'?s?)\b/i;
-  const GENERATE_INTENT_RE = /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render|design|illustrate|produce|craft)\s+(?:me\s+)?(?:an?\s+|the\s+|some\s+)?(?:ai\s+|realistic\s+|ultra[- ]?realistic\s+|hyper[- ]?realistic\s+|cinematic\s+|professional\s+|minimalist\s+|anime\s+|3d\s+|digital\s+|detailed\s+|high[- ]quality\s+|beautiful\s+|modern\s+|vintage\s+|cute\s+|epic\s+|dark\s+|futuristic\s+|watercolor\s+|oil\s+|educational\s+|scientific\s+|couple\s+|college\s+|company\s+|website\s+|mirror\s+|portrait\s+)*(?:image|picture|photo|photograph|portrait|selfie|illustration|artwork|poster|logo|icon|emblem|banner|wallpaper|infographic|graphic|render|sketch|painting|avatar|character|mockup|ui\s+concept|brand\s+mark|book\s+cover|album\s+cover|thumbnail|flyer|profile\s+picture|robot|cat|dog|car|house|cityscape|landscape|mountain)\b/i;
+  // Strict explicit command trigger: ONLY generate when user explicitly starts with generate/create/make/draw/paint/render (never bare "design" or bare nouns)
+  const EXPLICIT_GEN_CMD_RE = /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render)\b/i;
+  const GENERATE_INTENT_RE = /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render)\s+(?:me\s+)?(?:an?\s+|the\s+|some\s+)?(?:\d{1,2}\s*:\s*\d{1,2}\s+)?(?:ai\s+|realistic\s+|ultra[- ]?realistic\s+|hyper[- ]?realistic\s+|cinematic\s+|professional\s+|minimalist\s+|anime\s+|3d\s+|digital\s+|detailed\s+|high[- ]quality\s+|beautiful\s+|modern\s+|vintage\s+|cute\s+|epic\s+|dark\s+|futuristic\s+|watercolor\s+|oil\s+|educational\s+|scientific\s+|couple\s+|college\s+|company\s+|website\s+|mirror\s+|portrait\s+|ceramic\s+|wooden\s+|sunny\s+|glass\s+|metallic\s+|golden\s+)*(?:image|picture|photo|photograph|portrait|selfie|illustration|artwork|poster|logo|icon|emblem|banner|wallpaper|infographic|graphic|render|sketch|painting|avatar|character|mockup|ui\s+concept|brand\s+mark|book\s+cover|album\s+cover|thumbnail|flyer|profile\s+picture|robot|cat|dog|car|house|cityscape|city|skyline|landscape|sunset|sunrise|mountain|forest|ocean|beach|park|garden|castle|office|room|street|desk|scene|mug|cup|bottle|watch|phone|laptop|product|food|cake|pizza|flower|tree|bird|lion|tiger|horse|astronaut|planet|spaceship|dragon|galaxy|bridge|building|villa)\b/i;
   const FOLLOWUP_MAKE_RE = /^(?:please\s+)?(?:make|set|use|keep|give|turn|add|remove|change|replace|put|swap|switch)\s+(?:it|its|his|her|their|the\s+[\w']+|golden[- ]hour|blue[- ]hour|soft|dramatic|warm|cool|brighter|darker|a\s+|an\s+)/i;
 
   const STORAGE_KEY = 'cidInlineTurns_v1';
@@ -177,15 +179,20 @@
       }
     }
 
-    // 7. Vague image request ("Create an image") -> single plain-text question
-    if (/^(?:please\s+|can\s+you\s+)?(?:generate|create|make|draw|design)\s+(?:me\s+)?(?:an?\s+)?(?:ai\s+)?(?:image|picture|photo|logo|poster|illustration|artwork)[.!?\s]*$/i.test(txt)) {
+    // 7. Vague explicit image command ("Create an image", "Generate image") -> single plain-text question
+    if (/^(?:please\s+|can\s+you\s+)?(?:generate|create|make|draw|paint|render)\s+(?:me\s+)?(?:an?\s+)?(?:ai\s+)?(?:image|picture|photo|logo|poster|illustration|artwork)[.!?\s]*$/i.test(txt)) {
       return { kind: 'clarify', raw: txt };
     }
 
-    // 8. Brand-new natural-language image generation request
-    if (GENERATE_INTENT_RE.test(txt) || /^(?:a\s+|an\s+)?(?:logo|poster|infographic|wallpaper|portrait|cinematic\s+photo|realistic\s+photo|anime\s+character|3d\s+render|couple\s+mirror\s+selfie)\s+(?:of|for|showing|featuring)\s+.{3,}/i.test(txt)) {
+    // 8. Brand-new image generation ONLY when user explicitly indicates generate/create/make/draw/paint/render
+    if (!EXPLICIT_GEN_CMD_RE.test(txt) || isNonImageCodeOrTextAsk(txt)) {
+      return { kind: 'none' };
+    }
+    const hasExplicitRatioCreate = /\b(?:16\s*:\s*9|9\s*:\s*16|4\s*:\s*3|3\s*:\s*4|1\s*:\s*1)\b/i.test(txt);
+    const hasVisualSubject = /\b(?:image|picture|photo|photograph|portrait|selfie|illustration|artwork|poster|logo|wallpaper|infographic|sketch|painting|render|3d\s*render|3d|photorealistic|ultra[- ]?realistic|hyper[- ]?realistic|cinematic|avatar|robot|cat|dog|car|house|cityscape|city|skyline|landscape|sunset|sunrise|mountain|forest|ocean|beach|park|garden|castle|office|room|street|desk|scene|workspace|island|cabin|waterfall|mug|cup|coffee|bottle|watch|phone|laptop|food|cake|pizza|flower|tree|bird|lion|tiger|horse|astronaut|planet|spaceship|dragon|galaxy|bridge|building|villa|studio\s+quality|depth\s+of\s+field|aspect\s+ratio|widescreen|sharp\s+focus|no\s+text|film\s+grain)\b/i.test(txt);
+    if (GENERATE_INTENT_RE.test(txt) || hasExplicitRatioCreate || hasVisualSubject) {
       const cleaned = txt
-        .replace(/^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render|design|illustrate|produce|craft)\s+(?:me\s+)?/i, '')
+        .replace(/^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|draw|paint|render)\s+(?:me\s+)?/i, '')
         .replace(/^(?:an?\s+|the\s+)?(?:ai\s+)?(?:image|picture|photo|photograph|illustration|artwork|render)\s+(?:of|showing|depicting|with|featuring)\s+/i, '')
         .trim();
       return { kind: 'generate', prompt: cleaned || txt, raw: txt, ref: uploaded || null };
@@ -201,17 +208,33 @@
     if (welcomeHero) welcomeHero.classList.add('hidden');
     document.body.classList.add('cs-has-messages');
     const titleEl = document.getElementById('csAutoChatTitle');
-    if (titleEl && titleHint && /^cognisphere/i.test((titleEl.textContent || '').trim())) {
+    const hdrNameEl = document.getElementById('cogniHeaderChatName');
+    const hdrBrandEl = document.getElementById('cogniHeaderBrandName');
+    if (titleHint) {
       const clean = String(titleHint).replace(/\s+/g, ' ').trim();
-      titleEl.textContent = clean.length > 54 ? `${clean.slice(0, 52).trim()}…` : clean;
-      titleEl.title = clean;
+      const short = clean.length > 54 ? `${clean.slice(0, 52).trim()}…` : clean;
+      if (titleEl && /^cognisphere/i.test((titleEl.textContent || '').trim())) {
+        titleEl.textContent = short;
+        titleEl.title = clean;
+      }
+      if (hdrNameEl) {
+        hdrNameEl.textContent = short;
+        hdrNameEl.title = clean;
+        hdrNameEl.style.display = 'inline-block';
+      }
+      if (hdrBrandEl) hdrBrandEl.style.display = 'none';
     }
     return body;
   }
 
   function scrollBottom() {
     const body = document.getElementById('cogniAiChatBody');
-    if (body) requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+    if (body) {
+      requestAnimationFrame(() => {
+        if (typeof window.cogniSmartScrollToBottom === 'function') window.cogniSmartScrollToBottom(body, false);
+        else body.scrollTop = body.scrollHeight;
+      });
+    }
   }
 
   function clearInputs() {
@@ -411,18 +434,50 @@
     wrap.className = 'cid-msg-wrap';
     const refThumb = (turn.ref && turn.ref.dataUrl && turn.kind === 'edit' && !activeCtx) ? turn.ref.dataUrl
       : (turn.kind === 'edit' && turn.ref && turn.ref.name === 'Attached image' ? turn.ref.dataUrl : null);
-    appendUserBubble(wrap, rawText, refThumb);
+    if (!turn.skipUserBubble) {
+      appendUserBubble(wrap, rawText, refThumb);
+    }
 
     const botEl = document.createElement('div');
     botEl.className = 'cid-bot-wrap';
-    const setStatus = (msg) => {
-      botEl.innerHTML = `<div class="cid-status-line"><span class="cid-spinner"></span><span>${esc(msg)}</span></div>`;
+    const emitImageEvent = (type, detail = {}) => {
+      try {
+        window.dispatchEvent(new CustomEvent('cogni:image-stream', {
+          detail: { type, jobToken, timestamp: new Date().toISOString(), ...detail },
+        }));
+      } catch { /* ignore */ }
+    };
+    const imgReqId = `img_${jobToken}`;
+    const setStatus = (msg, stage = 'generating') => {
+      if (window.UniversalActivityIndicator) {
+        // Mark previous stages completed cleanly as each real image stage begins
+        if (stage === 'connecting') {
+          window.UniversalActivityIndicator.update({ requestId: imgReqId, activityId: 'img:prompt', operationType: 'image_generation', status: 'completed', displayMessage: 'Prompt prepared' }, botEl);
+        } else if (stage === 'processing') {
+          window.UniversalActivityIndicator.update({ requestId: imgReqId, activityId: 'img:generate', operationType: 'image_generation', status: 'completed', displayMessage: 'Image generated' }, botEl);
+        }
+        const actId = stage === 'start' ? 'img:prompt' : (stage === 'processing' ? 'img:process' : 'img:generate');
+        window.UniversalActivityIndicator.update({
+          requestId: imgReqId,
+          activityId: actId,
+          operationType: 'image_generation',
+          status: 'running',
+          displayMessage: msg,
+        }, botEl);
+      } else {
+        botEl.innerHTML = `<div class="cid-status-line"><span class="cid-spinner"></span><span>${esc(msg)}</span></div>`;
+      }
+      emitImageEvent(stage === 'start' ? 'image_generation_start' : 'image_generation_progress', { status: msg, stage });
       scrollBottom();
     };
-    setStatus(turn.kind === 'edit' ? 'Editing your image…' : (turn.kind === 'variation' ? 'Creating a variation…' : 'Creating your image…'));
+    setStatus('Preparing prompt…', 'start');
 
     wrap.appendChild(botEl);
-    chatBody.appendChild(wrap);
+    if (turn.insertAfterEl && turn.insertAfterEl.isConnected && turn.insertAfterEl.parentNode === chatBody) {
+      turn.insertAfterEl.insertAdjacentElement('afterend', wrap);
+    } else {
+      chatBody.appendChild(wrap);
+    }
     if (turn.ref && turn.ref.name === 'Attached image') clearAttachedImage();
     scrollBottom();
 
@@ -484,6 +539,7 @@
         if (jobToken !== activeJobToken) return;
 
         // Step 2: Automatic real generation on configured free-only backend
+        setStatus('Connecting to image model…', 'connecting');
         const genPayload = {
           action: 'generate',
           prompt: engineeredPrompt,
@@ -506,14 +562,16 @@
         if (jobToken !== activeJobToken) return;
 
         if (!data || !data.ok) {
+          emitImageEvent('error', { error: (data && data.error) || 'unavailable' });
           renderErrorState(botEl, (data && data.error) || 'Free image-generation capacity is temporarily unavailable. Please try again later.', () => {
-            setStatus('Retrying…');
+            setStatus('Retrying…', 'connecting');
             execute();
           });
           return;
         }
 
         const handleCompleted = async (doneData) => {
+          setStatus('Processing image…', 'processing');
           const im = Array.isArray(doneData.images) ? doneData.images[0] : null;
           const imgUrl = im && (im.url || (im.base64 ? `data:${im.mimeType || 'image/jpeg'};base64,${im.base64}` : ''));
           if (!imgUrl) {
@@ -524,8 +582,9 @@
             id: `cid_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
             url: imgUrl,
             mimeType: im.mimeType || 'image/jpeg',
-            width: im.width || null,
-            height: im.height || null,
+            width: im.actualWidth || im.width || null,
+            height: im.actualHeight || im.height || null,
+            byteSize: im.byteSize || (imgUrl.startsWith('data:image/') ? Math.floor(((imgUrl.split(',')[1] || '').length * 3) / 4) : 0),
             prompt: originalPrompt,
             originalPrompt,
             enhancedPrompt: engineeredPrompt,
@@ -533,6 +592,7 @@
             aspectRatio,
             provider: doneData.provider || 'free',
             providerLabel: doneData.providerLabel || doneData.provider || 'Free Provider',
+            model: im.model || doneData.model || '',
             createdAt: Date.now(),
           };
           wrap.dataset.cidTurnId = item.id;
@@ -551,6 +611,31 @@
           }
           savedTurns.push({ imageId: item.id, userText: rawText, createdAt: item.createdAt });
           saveTurnMeta();
+          // Also persist image-generation chats to the sidebar history so they appear under TODAY
+          try {
+            const sk = 'cogniChatSessionsV1';
+            const sessions = JSON.parse(localStorage.getItem(sk) || '[]');
+            const arr = Array.isArray(sessions) ? sessions : [];
+            const titleStr = String(rawText || originalPrompt || 'Generated Image').replace(/\s+/g, ' ').trim().slice(0, 64);
+            const cid = window.__cogniActiveChatId || (`chat_img_${item.createdAt}`);
+            const existingIdx = arr.findIndex((s) => s && s.id === cid);
+            const safeAlt = String(originalPrompt || 'Generated image').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const turnRec = {
+              user: rawText,
+              bot: `<img src="${item.url}" alt="${safeAlt}" style="max-width:340px;border-radius:12px;display:block;" />`,
+              ts: item.createdAt,
+            };
+            if (existingIdx >= 0) {
+              arr[existingIdx].turns = [...(arr[existingIdx].turns || []), turnRec];
+              arr[existingIdx].updatedAt = Date.now();
+            } else {
+              window.__cogniActiveChatId = cid;
+              arr.unshift({ id: cid, title: titleStr, isCustomTitle: true, turns: [turnRec], createdAt: item.createdAt, updatedAt: Date.now() });
+            }
+            localStorage.setItem(sk, JSON.stringify(arr.slice(0, 30)));
+            window.dispatchEvent(new CustomEvent('cogni:sessions-updated'));
+          } catch { /* ignore */ }
+          emitImageEvent('image_generation_complete', { provider: item.providerLabel, width: item.width, height: item.height, imageId: item.id });
           renderInlineResult(botEl, item);
         };
 
@@ -620,7 +705,9 @@
     document.addEventListener('click', (e) => {
       const sendBtn = e.target && e.target.closest ? e.target.closest('#askCognispherePillSubmit') : null;
       if (sendBtn) {
-        const inputEl = document.getElementById('csMultilineTextarea') || document.getElementById('askCognispherePillInput');
+        const csTa = document.getElementById('csMultilineTextarea');
+        const pillInp = document.getElementById('askCognispherePillInput');
+        const inputEl = (csTa && String(csTa.value || '').trim()) ? csTa : (pillInp || csTa);
         interceptChatSubmit(e, inputEl);
         return;
       }
@@ -635,6 +722,8 @@
   window.CogniChatImageDesign = {
     enabled: true,
     classifyTurn,
+    runDirectTurn,
+    renderClarification,
     resetContext,
     getActiveContext: () => activeCtx,
   };

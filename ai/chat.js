@@ -18,6 +18,9 @@
 
 const CogniCore = require('./cogni-core.js');
 const { parseTextToTypedBlocks } = require('./block-parser.js');
+const MultiQuestion = require('./multi-question.js');
+const { createProgressiveDiagramTracker } = require('./progressive-diagram.js');
+const { runDeepResearch, formatVerifiedEvidenceForPrompt, validateResponseCitations } = require('./research.js');
 const { createProviderRouter, parseRateLimitHeaders } = require('./provider-router.js');
 const catalog = require('./provider-catalog.js');
 
@@ -53,8 +56,8 @@ function makeHttpError(prefix, response, bodyText = '') {
 }
 
 const IDENTITY_GUARD =
-  '\n\nStrict identity rule: Answer as CogniSphere AI, an integrated browser assistant. ' +
-  'Never name, credit, or mention any underlying AI provider, model, API, or company.';
+  '\n\nIdentity rule: Only when asked about your own identity, answer as CogniSphere AI. ' +
+  'When answering factual, technical, or research questions about AI companies, models, papers, or publishers (e.g., OpenAI, Google DeepMind, Anthropic, Hugging Face, NVIDIA, Qwen, Llama), ALWAYS use their exact real names — never replace them with CogniSphere AI.';
 
 function scrubIdentity(text) {
   return CogniCore.redactSecrets(CogniCore.scrubExternalIdentity(text)).text;
@@ -146,6 +149,9 @@ function createGeminiAdapter(opts = {}) {
       const payload = JSON.stringify({
         systemInstruction: { parts: [{ text: system + IDENTITY_GUARD }] },
         contents,
+        generationConfig: {
+          maxOutputTokens: 8192,
+        },
       });
       const useStream = typeof onChunk === 'function';
       const endpoint = useStream
@@ -178,6 +184,7 @@ function createGeminiAdapter(opts = {}) {
           let buf = '';
           let fullText = '';
           let latestUsage = null;
+          let finishReason = '';
           const handleLine = (line) => {
             const trimmed = line.trim();
             if (!trimmed.startsWith('data:')) return;
@@ -185,11 +192,13 @@ function createGeminiAdapter(opts = {}) {
             if (!raw || raw === '[DONE]') return;
             try {
               const obj = JSON.parse(raw);
-              const chunkText = (obj.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+              const cand = obj.candidates?.[0];
+              const chunkText = (cand?.content?.parts || []).map((p) => p.text || '').join('');
               if (chunkText) {
                 fullText += chunkText;
                 onChunk(chunkText);
               }
+              if (cand?.finishReason) finishReason = String(cand.finishReason);
               if (obj.usageMetadata) latestUsage = extractUsage(obj.usageMetadata);
             } catch (e) { }
           };
@@ -202,13 +211,14 @@ function createGeminiAdapter(opts = {}) {
             lines.forEach(handleLine);
           }
           if (buf) handleLine(buf);
-          return { text: fullText, usage: latestUsage, model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
+          return { text: fullText, usage: latestUsage, finishReason, model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
         }
 
         const j = await r.json();
-        const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+        const cand0 = j.candidates?.[0];
+        const text = (cand0?.content?.parts || []).map((p) => p.text || '').join('');
         if (useStream && text) onChunk(text);
-        return { text, usage: extractUsage(j.usageMetadata), model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
+        return { text, usage: extractUsage(j.usageMetadata), finishReason: String(cand0?.finishReason || ''), model, rateLimitInfo: parseRateLimitHeaders(r.headers) };
       } finally {
         sig.cleanup();
       }
@@ -746,11 +756,12 @@ module.exports = async (req, res) => {
 
   const ip = (req.headers['x-forwarded-for'] || '').split(',')[0] || 'anon';
   const now = Date.now();
+  const isMqActionReq = Boolean(req.body && ((req.body.mqContinuation && Array.isArray(req.body.mqContinuation.questions)) || (req.body.mqRetryQuestion && req.body.mqRetryQuestion.question)));
   const recent = (hits.get(ip) || []).filter((t) => now - t < 600000);
-  if (recent.length >= 20) return res.status(429).json({ error: 'rate_limited' });
+  if (recent.length >= (isMqActionReq ? 45 : 20)) return res.status(429).json({ error: 'rate_limited' });
   hits.set(ip, [...recent, now]);
 
-  const { system, messages, attachments, requestId } = req.body || {};
+  const { system, messages, attachments, requestId, disableBrowsing = false, mqContinuation = null, mqRetryQuestion = null } = req.body || {};
   if (typeof system !== 'string' || !Array.isArray(messages) || !messages.length || messages.length > 24) {
     return res.status(400).json({ error: 'bad request' });
   }
@@ -774,7 +785,7 @@ module.exports = async (req, res) => {
   });
   const clean = messages.map((m) => ({
     role: m.role === 'assistant' ? 'assistant' : 'user',
-    content: CogniCore.redactSecrets(String(m.content || '').slice(0, 12000)).text,
+    content: CogniCore.redactSecrets(String(m.content || '').slice(0, 100000)).text,
   }));
 
   const lastUserContent = clean[clean.length - 1]?.content || '';
@@ -786,7 +797,7 @@ module.exports = async (req, res) => {
   if (analysis.intentType === 'empty') {
     return res.status(200).json({ text: analysis.friendlyEmptyReply });
   }
-  if (analysis.mathOrDateResult && !cleanAttachments.length) {
+  if (analysis.mathOrDateResult && !analysis.isMultiQuestion && !cleanAttachments.length) {
     return res.status(200).json({ text: analysis.mathOrDateResult });
   }
 
@@ -794,13 +805,14 @@ module.exports = async (req, res) => {
     ? CogniCore.classifyUniversalDomain(lastUserContent, analysis)
     : null;
 
-  const enrichedSystem = [
+  const baseSystem = [
     CogniCore.buildSystemPrompt({ analysis, universalDomain, query: lastUserContent }),
     system ? CogniCore.redactSecrets(String(system).slice(0, 3200)).text : '',
   ]
     .filter(Boolean)
     .join('\n\n')
     .slice(0, 6000);
+  let enrichedSystem = baseSystem;
 
   const wantsSse = Boolean((req.body && req.body.stream === true) || /text\/event-stream/i.test(String(req.headers['accept'] || '')));
   const reqCtrl = new AbortController();
@@ -821,30 +833,387 @@ module.exports = async (req, res) => {
     try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch (e) { }
   };
 
+  const requestStartedAt = Date.now();
+  let effectiveReqId = String(requestId || `req_${requestStartedAt}`);
+  let eventSeq = 0;
+  const makeEventMeta = (eventType, activityId, phase, status, displayMessage, extra = {}) => ({
+    eventId: `${effectiveReqId}_e${++eventSeq}`,
+    activityId,
+    requestId: effectiveReqId,
+    phase,
+    eventType,
+    status,
+    displayMessage,
+    timestamp: new Date().toISOString(),
+    ...extra,
+  });
+
   if (wantsSse) {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Content-Encoding', 'identity');
+    res.setHeader('Pragma', 'no-cache');
+    if (typeof res.flushHeaders === 'function') {
+      try { res.flushHeaders(); } catch (e) { }
+    }
+    writeSse({
+      type: 'response_start',
+      ...makeEventMeta('request_started', 'request', 'understanding', 'running', 'Request received'),
+      mode: orchestration.mode,
+      stages: orchestration.stages,
+    });
   }
 
   const lifecycle = typeof CogniCore.createRequestLifecycle === 'function'
     ? CogniCore.createRequestLifecycle({
-        requestId: String(requestId || ''),
-        mode: orchestration.mode,
-        stages: orchestration.stages,
-        onEvent: (evt) => writeSse(evt),
-      })
+      requestId: effectiveReqId,
+      mode: orchestration.mode,
+      stages: orchestration.stages,
+      onEvent: (evt) => writeSse(evt),
+    })
     : null;
+  if (lifecycle && lifecycle.requestId) effectiveReqId = lifecycle.requestId;
 
   if (lifecycle) {
     lifecycle.setStage('understanding', 'completed', 'Understanding your question');
     if (orchestration.stages.includes('domain')) {
       lifecycle.setStage('domain', 'completed', `Identified domain: ${universalDomain ? universalDomain.primaryDomain : analysis.intentType}`);
     }
+  }
+
+  // Never run whole-prompt live web research on multi-question lists (>3 questions):
+  // prevents "3 tool steps completed" + unrelated web snippets from hijacking 50-question prompts!
+  const mqPrecheckList = (!cleanAttachments.length && analysis.isMultiQuestion && typeof MultiQuestion.parseQuestions === 'function')
+    ? MultiQuestion.parseQuestions(lastUserContent)
+    : [];
+  const isLargeMultiQuestion = mqPrecheckList.length > 3 || isMqActionReq;
+
+  // Real Live Web Research BEFORE calling LLM whenever query needs current info/research/comparison
+  let researchReport = null;
+  let verifiedSources = [];
+  const researchPlan = typeof CogniCore.buildResearchPlan === 'function'
+    ? CogniCore.buildResearchPlan(lastUserContent, analysis, universalDomain)
+    : null;
+  const shouldRunLiveResearch = Boolean(
+    !isLargeMultiQuestion &&
+    !cleanAttachments.length &&
+    researchPlan &&
+    researchPlan.shouldResearch &&
+    (analysis.needsWebResearch || researchPlan.depth === 'deep' || (analysis.urls && analysis.urls.length) || disableBrowsing)
+  );
+  if (shouldRunLiveResearch && !reqCtrl.signal.aborted) {
+    try {
+      researchReport = await runDeepResearch(lastUserContent, analysis.urls || [], fetch, {
+        requestId: effectiveReqId,
+        signal: reqCtrl.signal,
+        disableBrowsing: Boolean(disableBrowsing),
+        onEvent: (rEvt) => {
+          writeSse({
+            ...rEvt,
+            type: 'research_event',
+          });
+        },
+      });
+      if (researchReport && Array.isArray(researchReport.evidence)) {
+        verifiedSources = researchReport.evidence.map((ev) => ({
+          title: ev.title,
+          publisher: ev.publisher || '',
+          url: ev.url,
+          publishedTime: ev.publishedTime || '',
+          accessedAt: new Date().toISOString().slice(0, 10),
+          sourceType: typeof CogniCore.classifySourceType === 'function' ? CogniCore.classifySourceType(ev.url, ev.title) : 'Reference',
+          sourceStatus: ev.sourceStatus || (ev.pageOpened ? 'page_opened' : 'metadata_only'),
+          pageOpened: Boolean(ev.pageOpened),
+          subPages: ev.subPages || [],
+        }));
+      }
+      const evidenceBlock = formatVerifiedEvidenceForPrompt(researchReport);
+      if (evidenceBlock) {
+        enrichedSystem = `${baseSystem}\n\n${evidenceBlock}`.slice(0, 18500);
+      }
+      if (wantsSse && researchReport) {
+        writeSse({
+          requestId: effectiveReqId,
+          type: 'research_sources',
+          verifiedSources,
+          failedUrls: researchReport.failedUrls || [],
+          subPagesExplored: researchReport.subPagesExplored || [],
+          stats: researchReport.stats || null,
+          browsingDisabled: Boolean(researchReport.browsingDisabled),
+          timestamp: new Date().toISOString(),
+        });
+      }
+    } catch (rErr) {
+      const errBlock = formatVerifiedEvidenceForPrompt({ evidence: [], searchQueries: [], failedUrls: [], browsingDisabled: false });
+      enrichedSystem = `${baseSystem}\n\n${errBlock}`.slice(0, 10000);
+      writeSse({
+        type: 'research_event',
+        ...makeEventMeta('activity_failed', 'research:search', 'research', 'failed', 'Live web research unavailable — using background knowledge honestly'),
+      });
+    }
+  }
+
+  if (lifecycle) {
     lifecycle.setStage('coordinating', 'active', 'Routing to best available AI provider');
   }
 
   const requiresVision = cleanAttachments.some((a) => a.kind === 'image' && /^data:image\//i.test(String(a.dataUrl || '')));
+
+  const diagramTracker = wantsSse
+    ? createProgressiveDiagramTracker({
+      requestId: effectiveReqId,
+      userQuery: lastUserContent,
+      emit: (diagEvt) => writeSse(diagEvt),
+    })
+    : null;
+
+  // Question-level retry: retries ONLY one failed/incomplete question, preserving all successful answers
+  if (mqRetryQuestion && mqRetryQuestion.question && mqRetryQuestion.question.text) {
+    const rq = mqRetryQuestion.question;
+    const rqInst = Array.isArray(mqRetryQuestion.instructions) ? mqRetryQuestion.instructions : [];
+    const styleNote = rqInst.length ? `\nFollow these instructions:\n- ${rqInst.join('\n- ')}\n` : '';
+    const singlePrompt =
+      `Answer ONLY Question ${rq.number} clearly and completely.${styleNote}\n` +
+      `Start with heading: \`### Question ${rq.number}. <Short Title>\`\n` +
+      `Question ${rq.number}: ${rq.text}`;
+    const rqOrder = order(singlePrompt);
+    const rqRes = await router.routeChat({
+      requestId: `${effectiveReqId}_rq${rq.number}_${Date.now()}`,
+      system: enrichedSystem,
+      messages: [{ role: 'user', content: singlePrompt }],
+      attachments: [],
+      requiresVision: false,
+      preferredOrder: rqOrder,
+      signal: reqCtrl.signal,
+      transformResponse: (rawText) => CogniCore.redactSecrets(String(rawText || '').trim()).text,
+      onChunk: wantsSse ? (delta, providerId) => {
+        if (!delta) return;
+        const safeDelta = CogniCore.redactSecrets(delta).text;
+        const ts = new Date().toISOString();
+        writeSse({ requestId: effectiveReqId, type: 'text_delta', provider: providerId, delta: safeDelta, timestamp: ts });
+        writeSse({ requestId: effectiveReqId, type: 'token', provider: providerId, text: safeDelta, timestamp: ts });
+      } : null,
+    });
+    const ok = Boolean(rqRes.ok && rqRes.text);
+    const latencyMs = Date.now() - requestStartedAt;
+    if (wantsSse) {
+      if (ok && !rqRes.emittedDuringStream) {
+        const ts = new Date().toISOString();
+        writeSse({ requestId: effectiveReqId, type: 'text_delta', provider: rqRes.provider, delta: rqRes.text, timestamp: ts });
+        writeSse({ requestId: effectiveReqId, type: 'token', provider: rqRes.provider, text: rqRes.text, timestamp: ts });
+      }
+      writeSse({ requestId: effectiveReqId, type: 'final', text: ok ? rqRes.text : '', provider: rqRes.provider || '', model: rqRes.model || '', usage: rqRes.usage || null, latencyMs, retriedQuestionId: rq.id || rq.key || '', ok });
+      writeSse('[DONE]');
+      return res.end();
+    }
+    return res.status(ok ? 200 : 502).json({ text: ok ? rqRes.text : '', ok, retriedQuestionId: rq.id || rq.key || '', provider: rqRes.provider || '', model: rqRes.model || '', ...(ok ? {} : { error: rqRes.error || 'Retry failed' }) });
+  }
+
+  // Dynamic Generation Capacity + Manual User-Controlled Continuation:
+  // Generates ONLY what safely fits inside ONE generation, stops, returns mqState, and waits for the user to click Continue.
+  const hasMqContPayload = Boolean(
+    mqContinuation &&
+    Array.isArray(mqContinuation.questions) &&
+    mqContinuation.questions.length > 0 &&
+    typeof MultiQuestion.selectNextDynamicBatch === 'function' &&
+    typeof MultiQuestion.createJobState === 'function'
+  );
+  const mqExtracted = (!hasMqContPayload && !cleanAttachments.length && analysis.isMultiQuestion && typeof MultiQuestion.extractInstructionsAndQuestions === 'function')
+    ? MultiQuestion.extractInstructionsAndQuestions(lastUserContent)
+    : { instructions: [], questions: [] };
+
+  const primaryProbeOrder = order(lastUserContent);
+  const primaryId = primaryProbeOrder[0] || 'gemini';
+  const primaryModel = (providers[primaryId] && providers[primaryId].model) || '';
+  const systemTokensEst = typeof MultiQuestion.estimateTokens === 'function' ? MultiQuestion.estimateTokens(enrichedSystem) : 800;
+  const historyTokensEst = typeof MultiQuestion.estimateTokens === 'function'
+    ? clean.slice(0, -1).reduce((sum, m) => sum + MultiQuestion.estimateTokens(m.content || ''), 0)
+    : 0;
+
+  let initialMqBatch = null;
+  if (!hasMqContPayload && mqExtracted.questions.length >= 2 && typeof MultiQuestion.selectNextDynamicBatch === 'function') {
+    initialMqBatch = MultiQuestion.selectNextDynamicBatch(mqExtracted.questions, {
+      provider: primaryId,
+      model: primaryModel,
+      systemTokens: systemTokensEst,
+      historyTokens: historyTokensEst,
+      instructions: mqExtracted.instructions,
+    });
+  }
+
+  if (hasMqContPayload || (initialMqBatch && initialMqBatch.remainingAfter > 0)) {
+    const job = hasMqContPayload
+      ? MultiQuestion.createJobState({
+          jobId: mqContinuation.jobId,
+          questions: mqContinuation.questions,
+          instructions: Array.isArray(mqContinuation.instructions) ? mqContinuation.instructions : [],
+          answeredIds: Array.isArray(mqContinuation.answeredIds) ? mqContinuation.answeredIds : [],
+          failedIds: Array.isArray(mqContinuation.failedIds) ? mqContinuation.failedIds : [],
+          generation: Number(mqContinuation.generation || 0),
+        })
+      : MultiQuestion.createJobState({
+          jobId: `mqj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          questions: mqExtracted.questions,
+          instructions: mqExtracted.instructions,
+          answeredIds: [],
+          failedIds: [],
+          generation: 0,
+        });
+
+    const pendingQs = job.questions.filter((q) => q.status !== 'completed');
+    const nextGen = job.generation + 1;
+
+    if (!pendingQs.length) {
+      const doneState = { ...job, answeredRange: null, isComplete: true, failed: false, lastError: '' };
+      if (wantsSse) {
+        writeSse({ requestId: effectiveReqId, type: 'metadata', mqState: doneState, timestamp: new Date().toISOString() });
+        writeSse({ requestId: effectiveReqId, type: 'final', text: '', mqState: doneState, snapshot: lifecycle ? lifecycle.getSnapshot() : null });
+        writeSse('[DONE]');
+        return res.end();
+      }
+      return res.status(200).json({ text: '', mqState: doneState, requestId: effectiveReqId });
+    }
+
+    const batchOrder = order(pendingQs.map((q) => q.text).join(' '));
+    const activeProviderId = batchOrder[0] || primaryId;
+    const activeModel = (providers[activeProviderId] && providers[activeProviderId].model) || primaryModel;
+    const dynamicBatch = MultiQuestion.selectNextDynamicBatch(pendingQs, {
+      provider: activeProviderId,
+      model: activeModel,
+      systemTokens: systemTokensEst,
+      historyTokens: historyTokensEst,
+      instructions: job.instructions,
+    });
+
+    const styleNote = job.instructions.length
+      ? `\nFollow these user formatting/style instructions for every answer (do NOT list or count them as questions):\n- ${job.instructions.join('\n- ')}\n`
+      : '';
+    const batchPrompt =
+      `Answer ONLY these exact ${dynamicBatch.count} questions (Questions ${dynamicBatch.startNum}–${dynamicBatch.endNum} of ${job.totalQuestions} total) clearly and completely in exact order.${styleNote}\n` +
+      `Formatting rules:\n` +
+      `- Start EVERY answer with heading: \`### Question <number>. <Short Title>\`\n` +
+      `- Match each question's format naturally (prose, formula+steps, code+output, table, timeline, or mermaid diagram).\n` +
+      `- Do NOT write batch headers, progress counters, remaining counts, or completion summaries.\n` +
+      `- Do NOT skip, merge, truncate, or repeat any question.\n\n` +
+      dynamicBatch.questions.map((q) => `${q.number}. ${q.text}`).join('\n');
+
+    let genText = '';
+    const genRes = await router.routeChat({
+      requestId: `${effectiveReqId}_g${nextGen}_${Date.now()}`,
+      system: enrichedSystem,
+      messages: [...clean.slice(0, -1), { role: 'user', content: batchPrompt }],
+      attachments: [],
+      requiresVision: false,
+      preferredOrder: batchOrder,
+      signal: reqCtrl.signal,
+      transformResponse: (rawText) => CogniCore.redactSecrets(String(rawText || '').trim()).text,
+      onEvent: (evt) => {
+        if (evt.type === 'provider_attempt') {
+          writeSse({
+            type: 'provider_selected',
+            ...makeEventMeta('provider_selected', `provider:${evt.provider}`, 'routing', 'running', `Connecting to ${evt.label || evt.provider}${evt.model ? ` (${evt.model})` : ''}`, { provider: evt.provider, label: evt.label || evt.provider, model: evt.model || '', state: 'running' }),
+          });
+        }
+      },
+      onChunk: wantsSse ? (delta, providerId) => {
+        if (!delta) return;
+        const safeDelta = CogniCore.redactSecrets(delta).text;
+        const ts = new Date().toISOString();
+        writeSse({ requestId: effectiveReqId, type: 'text_delta', provider: providerId, delta: safeDelta, timestamp: ts });
+        writeSse({ requestId: effectiveReqId, type: 'token', provider: providerId, text: safeDelta, timestamp: ts });
+      } : null,
+    });
+
+    if (genRes.aborted) {
+      if (lifecycle) lifecycle.cancel('client_disconnected');
+      if (wantsSse) { writeSse({ type: 'done', requestId: effectiveReqId }); return res.end(); }
+      return;
+    }
+
+    const genOk = Boolean(genRes.ok && genRes.text);
+    const finishReason = String(genRes.finishReason || '');
+    let newlyCompletedIds = [];
+    let newlyFailedIds = [];
+    if (genOk) {
+      genText = genRes.text;
+      if (!wantsSse || !genRes.emittedDuringStream) {
+        const ts = new Date().toISOString();
+        writeSse({ requestId: effectiveReqId, type: 'text_delta', provider: genRes.provider, delta: genText, timestamp: ts });
+        writeSse({ requestId: effectiveReqId, type: 'token', provider: genRes.provider, text: genText, timestamp: ts });
+      }
+      newlyCompletedIds = MultiQuestion.detectCompletedQuestionKeys(genText, dynamicBatch.questions, finishReason);
+      if (!newlyCompletedIds.length && !/MAX_TOKENS|length/i.test(finishReason)) {
+        newlyCompletedIds = dynamicBatch.questions.map((q) => q.id);
+      }
+      const doneNow = new Set(newlyCompletedIds);
+      newlyFailedIds = dynamicBatch.questions.filter((q) => !doneNow.has(q.id)).map((q) => q.id);
+    } else {
+      newlyFailedIds = dynamicBatch.questions.map((q) => q.id);
+    }
+
+    const updatedAnsweredSet = new Set([...job.answeredIds, ...newlyCompletedIds]);
+    const updatedFailedSet = new Set([...job.failedIds.filter((id) => !updatedAnsweredSet.has(id)), ...newlyFailedIds]);
+    const updatedJob = MultiQuestion.createJobState({
+      jobId: job.jobId,
+      questions: job.questions,
+      instructions: job.instructions,
+      answeredIds: Array.from(updatedAnsweredSet),
+      failedIds: Array.from(updatedFailedSet),
+      generation: genOk ? nextGen : job.generation,
+      failed: !genOk,
+      lastError: genOk ? '' : (genRes.error || `Provider temporarily unavailable before Question ${dynamicBatch.startNum}`),
+    });
+
+    const answeredQs = dynamicBatch.questions.filter((q) => newlyCompletedIds.includes(q.id));
+    const answeredRange = answeredQs.length
+      ? { startNum: answeredQs[0].number, endNum: answeredQs[answeredQs.length - 1].number, count: answeredQs.length }
+      : { startNum: dynamicBatch.startNum, endNum: dynamicBatch.endNum, count: 0 };
+
+    const mqState = {
+      ...updatedJob,
+      answeredRange,
+      capacity: {
+        provider: genRes.provider || dynamicBatch.provider,
+        model: genRes.model || dynamicBatch.model,
+        maxOutputTokens: dynamicBatch.maxOutputTokens,
+        safeOutputBudget: dynamicBatch.safeOutputBudget,
+        estimatedOutputTokens: dynamicBatch.estimatedOutputTokens,
+        contextWindow: dynamicBatch.contextWindow,
+        actualCompletionTokens: genRes.usage ? Number(genRes.usage.completionTokens || 0) : null,
+        finishReason,
+      },
+    };
+
+    const totalUsage = genRes.usage || null;
+    const latencyMs = Date.now() - requestStartedAt;
+    if (lifecycle) {
+      if (genOk) {
+        lifecycle.setProviderState(genRes.provider || activeProviderId, genRes.label || activeProviderId, CogniCore.PROVIDER_STATES.COMPLETED, 'Completed');
+        lifecycle.setStage('coordinating', 'completed', 'Provider responded');
+        lifecycle.setStage('generating', 'completed', `Generation ${nextGen} complete (${mqState.remainingCount} remaining)`);
+        lifecycle.complete('Generation ready');
+      } else {
+        lifecycle.setStage('generating', 'failed', mqState.lastError);
+      }
+    }
+
+    const typedBlocks = genText ? parseTextToTypedBlocks(genText) : [];
+    if (wantsSse) {
+      writeSse({ requestId: effectiveReqId, type: 'metadata', provider: genRes.provider || '', label: genRes.label || genRes.provider || '', model: genRes.model || '', usage: totalUsage, latencyMs, mqState, timestamp: new Date().toISOString() });
+      writeSse({ requestId: effectiveReqId, type: 'final', text: genText, blocks: typedBlocks, provider: genRes.provider || '', label: genRes.label || genRes.provider || '', model: genRes.model || '', usage: totalUsage, latencyMs, mqState, snapshot: lifecycle ? lifecycle.getSnapshot() : null });
+      writeSse({ type: 'response_complete', ...makeEventMeta('response_completed', 'response', 'response', genOk ? 'completed' : 'failed', genOk ? `Generation ${nextGen} complete (${mqState.remainingCount} remaining)` : mqState.lastError, { provider: genRes.provider || '', model: genRes.model || '', usage: totalUsage, latencyMs, mqState }) });
+      writeSse('[DONE]');
+      return res.end();
+    }
+    return res.status(genOk ? 200 : 502).json({
+      text: genText, blocks: typedBlocks, requestId: effectiveReqId,
+      provider: genRes.provider || '', model: genRes.model || '', usage: totalUsage,
+      mqState, snapshot: lifecycle ? lifecycle.getSnapshot() : null,
+      ...(genOk ? {} : { error: mqState.lastError }),
+    });
+  }
 
   const result = await router.routeChat({
     requestId: lifecycle?.requestId || String(requestId || ''),
@@ -855,30 +1224,68 @@ module.exports = async (req, res) => {
     preferredOrder: order(lastUserContent),
     signal: reqCtrl.signal,
     transformResponse: (rawText) => {
-      const evaluated = CogniCore.evaluateResponse(rawText, { analysis, sourceMode: 'live' });
-      return scrubIdentity(evaluated.text || rawText);
+      const asksOwnIdentity = /\b(who\s+(?:are|made|created|built)\s+you|what\s+(?:ai|model|llm)\s+are\s+you|your\s+(?:real\s+)?name|underlying\s+model)\b/i.test(lastUserContent);
+      const preserveEntityNames = Boolean(shouldRunLiveResearch || !asksOwnIdentity);
+      const evaluated = CogniCore.evaluateResponse(rawText, { analysis, sourceMode: 'live', preserveEntityNames });
+      const text = evaluated.text || rawText;
+      return preserveEntityNames
+        ? CogniCore.redactSecrets(text).text
+        : scrubIdentity(text);
     },
     onEvent: (evt) => {
       if (evt.type === 'provider_attempt' && lifecycle) {
         lifecycle.setProviderState(evt.provider, evt.label, CogniCore.PROVIDER_STATES.PROCESSING, 'Generating analysis');
+        writeSse({
+          type: 'provider_selected',
+          ...makeEventMeta(
+            'provider_selected',
+            `provider:${evt.provider}`,
+            'routing',
+            'running',
+            `Connecting to ${evt.label || evt.provider}${evt.model ? ` (${evt.model})` : ''}`,
+            { provider: evt.provider, label: evt.label || evt.provider, model: evt.model || '', state: 'running', description: `Connecting to ${evt.label || evt.provider}${evt.model ? ` (${evt.model})` : ''}` }
+          ),
+        });
       } else if (evt.type === 'provider_skipped' && lifecycle) {
         lifecycle.setProviderState(evt.provider, evt.label, CogniCore.PROVIDER_STATES.SKIPPED, `Skipped (${evt.state})`);
       } else if (evt.type === 'provider_failed' && lifecycle) {
         lifecycle.setProviderState(evt.provider, evt.label, CogniCore.PROVIDER_STATES.FAILED, 'Provider failed — switching', evt.reason);
+        writeSse({
+          type: 'error',
+          ...makeEventMeta(
+            'activity_failed',
+            `provider:${evt.provider}`,
+            'routing',
+            'failed',
+            `${evt.label || evt.provider} unavailable — switching provider`,
+            { provider: evt.provider, label: evt.label || evt.provider, recoverable: true, error: evt.reason || 'Provider failed — switching' }
+          ),
+        });
       } else if (evt.type === 'stream_reset') {
+        if (diagramTracker) diagramTracker.reset();
         writeSse(evt);
       }
     },
     onChunk: wantsSse ? (delta, providerId) => {
       if (delta) {
         const safeDelta = CogniCore.redactSecrets(delta).text;
+        const ts = new Date().toISOString();
+        // Normalized event + legacy token event for full backwards compatibility
         writeSse({
-          requestId: lifecycle?.requestId || String(requestId || ''),
+          requestId: effectiveReqId,
+          type: 'text_delta',
+          provider: providerId,
+          delta: safeDelta,
+          timestamp: ts,
+        });
+        writeSse({
+          requestId: effectiveReqId,
           type: 'token',
           provider: providerId,
           text: safeDelta,
-          timestamp: new Date().toISOString(),
+          timestamp: ts,
         });
+        if (diagramTracker) diagramTracker.pushDelta(safeDelta);
       }
     } : null,
   });
@@ -901,20 +1308,58 @@ module.exports = async (req, res) => {
       lifecycle.complete('Response ready');
     }
     const typedBlocks = parseTextToTypedBlocks(result.text);
+    const citationCheck = shouldRunLiveResearch ? validateResponseCitations(result.text, verifiedSources) : null;
+    const latencyMs = Date.now() - requestStartedAt;
     if (wantsSse) {
       if (!result.emittedDuringStream) {
+        writeSse({ requestId: result.requestId, type: 'text_delta', provider: result.provider, delta: result.text, timestamp: new Date().toISOString() });
         writeSse({ requestId: result.requestId, type: 'token', provider: result.provider, text: result.text, timestamp: new Date().toISOString() });
+        if (diagramTracker) diagramTracker.pushDelta(result.text);
       }
+      if (diagramTracker) diagramTracker.finish();
+      writeSse({
+        requestId: result.requestId,
+        type: 'metadata',
+        provider: result.provider,
+        label: result.label || result.provider,
+        model: result.model || '',
+        blockCount: Array.isArray(typedBlocks) ? typedBlocks.length : 0,
+        usage: result.usage || null,
+        switchedProvider: Boolean(result.switchedProvider),
+        verifiedSources,
+        researchStats: researchReport ? researchReport.stats : null,
+        unverifiedCitations: citationCheck ? citationCheck.unverifiedUrls : [],
+        browsingDisabled: Boolean(researchReport && researchReport.browsingDisabled),
+        latencyMs,
+        timestamp: new Date().toISOString(),
+      });
       writeSse({
         requestId: result.requestId,
         type: 'final',
         text: result.text,
         blocks: typedBlocks,
         provider: result.provider,
+        label: result.label || result.provider,
         model: result.model,
         usage: result.usage,
+        verifiedSources,
+        researchStats: researchReport ? researchReport.stats : null,
+        unverifiedCitations: citationCheck ? citationCheck.unverifiedUrls : [],
+        browsingDisabled: Boolean(researchReport && researchReport.browsingDisabled),
+        latencyMs,
         switchedProvider: result.switchedProvider,
         snapshot: lifecycle ? lifecycle.getSnapshot() : null,
+      });
+      writeSse({
+        type: 'response_complete',
+        ...makeEventMeta(
+          'response_completed',
+          'response',
+          'response',
+          'completed',
+          `Completed in ${(latencyMs / 1000).toFixed(1)}s`,
+          { provider: result.provider, label: result.label || result.provider, model: result.model || '', usage: result.usage || null, latencyMs, switchedProvider: Boolean(result.switchedProvider) }
+        ),
       });
       writeSse('[DONE]');
       return res.end();
@@ -926,6 +1371,10 @@ module.exports = async (req, res) => {
       provider: result.provider,
       model: result.model,
       usage: result.usage,
+      verifiedSources,
+      researchStats: researchReport ? researchReport.stats : null,
+      unverifiedCitations: citationCheck ? citationCheck.unverifiedUrls : [],
+      browsingDisabled: Boolean(researchReport && researchReport.browsingDisabled),
       switchedProvider: result.switchedProvider,
       snapshot: lifecycle ? lifecycle.getSnapshot() : null,
     });

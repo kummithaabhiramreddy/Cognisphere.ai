@@ -1,0 +1,483 @@
+/* ==========================================================================
+   CogniSphere AI — ChatGPT-Style Inline Message Attachments & Artifact Cards
+   Compact, dark-themed, integrated directly inside user & assistant turns.
+   ========================================================================== */
+
+.cogni-sent-attachments {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+  margin-bottom: 8px !important;
+  justify-content: flex-end !important;
+}
+
+.cs-chat-att-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 280px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: #222226;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e4e4e7;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.cs-chat-att-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: #141418;
+}
+
+.cs-chat-att-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'DM Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  flex-shrink: 0;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+.cs-chat-att-icon.is-pdf { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+.cs-chat-att-icon.is-word { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+.cs-chat-att-icon.is-spreadsheet { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
+.cs-chat-att-icon.is-presentation { background: rgba(249, 115, 22, 0.16); color: #fdba74; }
+.cs-chat-att-icon.is-image { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
+.cs-chat-att-icon.is-code { background: rgba(234, 179, 8, 0.16); color: #fde047; }
+
+.cs-chat-att-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cs-chat-att-name {
+  font-weight: 500;
+  color: #f4f4f5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 175px;
+}
+.cs-chat-att-meta {
+  font-size: 10.5px;
+  color: #9a9aa2;
+  white-space: nowrap;
+}
+.cs-chat-att-btns {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 2px;
+}
+.cs-chat-att-btn {
+  border: none;
+  background: rgba(255, 255, 255, 0.07);
+  color: #d4d4d8;
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 10.5px;
+  cursor: pointer;
+  text-decoration: none;
+  line-height: 1.2;
+}
+.cs-chat-att-btn:hover { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
+
+/* Inline Generated Artifact Card inside Assistant Response */
+.cs-inline-artifact {
+  margin: 10px 0 4px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: #1a1a1f;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cs-ia-top {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.cs-ia-info { flex: 1; min-width: 0; }
+.cs-ia-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f4f5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-ia-meta {
+  font-size: 11.2px;
+  color: #a1a1aa;
+  margin-top: 2px;
+}
+.cs-ia-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cs-ia-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e4e4e7;
+  font-family: inherit;
+  font-size: 11.8px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: none;
+}
+.cs-ia-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.cs-ia-btn.is-primary { background: #f4f4f5; border-color: #f4f4f5; color: #0b0b0e; font-weight: 600; }
+.cs-ia-btn.is-primary:hover { background: #ffffff; }
+
+.cs-ia-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: #a1a1aa;
+  margin-bottom: 6px;
+}
+.cs-ia-progress .is-done { color: #6ee7b7; }
+.cs-ia-progress .is-run { color: #7dd3fc; }
+.cs-ia-progress .is-err { color: #fca5a5; }
+.cs-ia-note {
+  font-size: 11.5px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.09);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+.cs-ia-preview-box {
+  margin-top: 4px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  max-height: 170px;
+}
+.cs-ia-preview-box img { max-width: 100%; max-height: 170px; object-fit: contain; display: block; margin: auto; }
+.cs-ia-preview-box pre { margin: 0; padding: 10px; font-size: 11.5px; overflow: auto; max-height: 200px; background: #101014; color: #d4d4d8; }
+
+/* Persistent Conversation Attachments Strip (above composer) */
+.cs-persist-att-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  border-radius: 12px;
+  background: rgba(24, 24, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: thin;
+}
+.cs-persist-att-bar[hidden] { display: none !important; }
+.cs-persist-att-lbl {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+.cs-pa-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #232329;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e4e4e7;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cs-pa-chip button, .cs-pa-chip a {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 0;
+  text-decoration: none;
+}
+.cs-pa-chip .cs-pa-open { max-width: 145px; overflow: hidden; text-overflow: ellipsis; }
+.cs-pa-chip .cs-pa-open:hover { color: #7dd3fc; }
+.cs-pa-chip .cs-pa-rm { color: #94a3b8; font-size: 13px; padding-left: 2px; }
+.cs-pa-chip .cs-pa-rm:hover { color: #fca5a5; }
+
+/* Inline Citation Chips & Supporting Passage Popover */
+.cs-cite-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  margin: 0 2px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  font-family: 'DM Mono', monospace;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  vertical-align: super;
+  line-height: 1;
+}
+.cs-cite-chip:hover { background: rgba(56, 189, 248, 0.28); color: #ffffff; }
+.cs-cite-popover {
+  position: fixed;
+  z-index: 2000010;
+  max-width: 340px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #1b1b20;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  color: #e4e4e7;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.cs-cite-popover a { color: #7dd3fc; font-weight: 600; text-decoration: none; }
+.cs-cite-popover a:hover { text-decoration: underline; }
+.cs-cite-pop-meta { font-size: 10.5px; color: #94a3b8; margin: 3px 0 6px; }
+.cs-cite-pop-passage { font-size: 11.5px; color: #d4d4d8; border-left: 2px solid #38bdf8; padding-left: 8px; }
+
+/* Dynamic Multi-Image Research Layouts — consistent compact grid on desktop & mobile */
+.cs-vis-single img { width: auto; max-width: min(100%, 280px); max-height: 190px; height: auto; object-fit: cover; border-radius: 10px; display: block; }
+.cs-vis-side_by_side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cs-vis-bento_grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cs-vis-gallery { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; }
+.cs-vis-item { margin: 0; border-radius: 10px; overflow: hidden; background: #141418; border: 1px solid rgba(255, 255, 255, 0.08); flex-shrink: 0; }
+.cs-vis-gallery .cs-vis-item { width: 220px; }
+.cs-vis-item img { width: 100%; height: 150px; object-fit: cover; display: block; }
+.cs-vis-item figcaption { padding: 5px 8px; font-size: 10.5px; color: #94a3b8; line-height: 1.3; }
+@media (max-width: 640px) {
+  .cs-vis-side_by_side, .cs-vis-bento_grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+}
+
+/* Dynamic Contextual Inline Figures — Plain borderless document-style row
+   (LEFT: small rounded clickable thumbnail · RIGHT: heading, explanation & source link) */
+.cs-ctx-fig {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 16px;
+  margin: 14px 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  max-width: 100%;
+}
+.cs-ctx-img-wrap {
+  position: relative;
+  background: transparent;
+  width: 168px;
+  aspect-ratio: 16 / 10;
+  flex-shrink: 0;
+  border-radius: 10px;
+  display: block;
+  overflow: hidden;
+  cursor: zoom-in;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.cs-ctx-img-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 0;
+  display: block;
+}
+.cs-ctx-origin {
+  display: none;
+}
+.cs-ctx-cap {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 4px;
+}
+.cs-ctx-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f4f5;
+  line-height: 1.3;
+}
+.cs-ctx-desc {
+  font-size: 12px;
+  color: #b4b4bc;
+  line-height: 1.42;
+}
+.cs-ctx-prompt {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #a1a1aa;
+  background: rgba(255, 255, 255, 0.04);
+  border-left: 2px solid rgba(147, 197, 253, 0.45);
+  padding: 4px 8px;
+  border-radius: 0 5px 5px 0;
+}
+
+.cs-ctx-prompt strong {
+  color: #d4d4d8;
+}
+
+.cs-ctx-attr {
+  font-size: 10.6px;
+  color: #8b8b96;
+  margin-top: 3px;
+}
+.cs-ctx-attr a { color: #7dd3fc; text-decoration: none; }
+.cs-ctx-attr a:hover { text-decoration: underline; }
+.cs-ctx-loading {
+  margin: 10px 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+/* Keep the EXACT same compact horizontal layout on phones — ZERO wasted side bars! */
+@media (max-width: 640px) {
+  .cs-ctx-fig {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+    max-width: 100%;
+  }
+  .cs-ctx-img-wrap {
+    width: 108px;
+    min-width: 0;
+    aspect-ratio: 16 / 10;
+    max-height: none;
+    border-radius: 9px;
+  }
+  .cs-ctx-img-wrap img {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: cover;
+  }
+  .cs-ctx-title {
+    font-size: 12.6px;
+  }
+  .cs-ctx-desc {
+    font-size: 11.8px;
+    line-height: 1.4;
+  }
+}
+
+@media (max-width: 390px) {
+  .cs-ctx-img-wrap {
+    width: 92px;
+  }
+}
+
+/* ── Compact Real Image Results Grid (desktop & mobile) ─────────────────── */
+.cs-img-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+  margin: 10px 0 8px;
+  width: 100%;
+  max-width: 720px;
+}
+
+.cs-img-tile {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cs-img-tile .cs-ctx-img-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: zoom-in;
+}
+
+.cs-img-tile .cs-ctx-img-wrap:hover {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.cs-img-tile .cs-ctx-img-wrap img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cs-img-cap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.cs-img-cap-title {
+  font-size: 12px;
+  line-height: 1.3;
+  color: #e4e4e7;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cs-img-cap-src {
+  font-size: 11px;
+  color: #93c5fd;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-img-cap-src:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 520px) {
+  .cs-img-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+}

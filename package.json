@@ -18,5 +18,15 @@
     "test:master": "node ai/master-upgrade.test.js",
     "test:image": "node ai/image-gen.test.js",
     "test:live": "node ai/test-suite.js --live && node ai/provider-router.test.js && node ai/gemini-integration.test.js && node ai/upgrade3-failover.test.js && node ai/provider-catalog.test.js && node ai/master-upgrade.test.js"
+  },
+  "dependencies": {
+    "cropperjs": "^2.3.1",
+    "docx": "^9.21.0",
+    "dompurify": "^3.5.2",
+    "mammoth": "^1.13.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "pptxgenjs": "^4.0.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   }
 }

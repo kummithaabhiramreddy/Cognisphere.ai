@@ -10,6 +10,7 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const CogniCore = require('./cogni-core.js');
+const Auth = require('./auth.js');
 
 const ORIGIN = process.env.ALLOWED_ORIGIN || '*';
 const hits = new Map();
@@ -31,12 +32,7 @@ function sanitizeUserId(raw) {
 }
 
 function resolveUser(req) {
-  const hUid = sanitizeUserId(req.headers && req.headers['x-cogni-user-id']);
-  const bUid = sanitizeUserId((req.body && req.body.userId) || (req.query && req.query.userId));
-  if (hUid && bUid && hUid !== bUid) {
-    return { ok: false, status: 403, error: 'Cross-user attachment access denied (userId mismatch).' };
-  }
-  return { ok: true, userId: hUid || bUid || 'default' };
+  return Auth.resolveVerifiedUser(req, 'attachment');
 }
 
 function extractZipXmlMapNode(buf) {

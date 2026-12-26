@@ -5,6 +5,7 @@
 const os = require('os');
 const path = require('path');
 const CogniCore = require('./cogni-core.js');
+const Auth = require('./auth.js');
 
 const ORIGIN = process.env.ALLOWED_ORIGIN || '*';
 const rateHits = new Map();
@@ -20,13 +21,7 @@ function sanitizeUserId(raw) {
 }
 
 function resolveAuthenticatedUserId(req) {
-  const hdrUid = sanitizeUserId(req.headers && req.headers['x-cogni-user-id']);
-  const bodyUid = sanitizeUserId((req.body && req.body.userId) || (req.query && req.query.userId));
-  if (hdrUid && bodyUid && hdrUid !== bodyUid) {
-    return { ok: false, status: 403, error: 'Cross-user memory access denied (userId mismatch).' };
-  }
-  const userId = hdrUid || bodyUid || 'default';
-  return { ok: true, userId };
+  return Auth.resolveVerifiedUser(req, 'memory');
 }
 
 function getDb() {

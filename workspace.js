@@ -174,17 +174,8 @@
     document.body.classList.toggle('cs-reduce-motion', Boolean(s.reduceMotion));
   }
 
-  function showToast(msg) {
-    if (typeof window.showCogniToast === 'function') {
-      window.showCogniToast(msg);
-      return;
-    }
-    const toast = document.getElementById('cogniToast');
-    if (!toast) return;
-    toast.textContent = msg;
-    toast.classList.add('show');
-    clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => toast.classList.remove('show'), 2200);
+  function showToast(/* msg */) {
+    // Floating header toast notifications disabled globally by user preference
   }
 
   /* ========================================================================
@@ -264,7 +255,7 @@
           }
 
           // Clicking any diagram/tree/map/design/profile/image ensures the full-page overlay is promoted to document.body
-          if (e.target.closest('.cogni-diagram-card, .cogni-map-card, .cogni-design-expand-btn, .cogni-profile-card, .cogni-visual-img-card')) {
+          if (e.target.closest('.cogni-diagram-card, .cogni-map-card, .cogni-design-expand-btn, .cogni-profile-card, .cogni-visual-img-card, .cs-ctx-img-wrap, .cvr-shot-wrap, .wir-shot-trigger')) {
             setTimeout(ensureLightboxFullPage, 0);
             setTimeout(ensureLightboxFullPage, 60);
           }
@@ -314,6 +305,7 @@
           if (e.target === lbOverlay) {
             lbOverlay.classList.remove('open');
             document.body.classList.remove('cs-lightbox-docked');
+            if (window.CogniZoomPan && window.CogniZoomPan.clearExpanded) window.CogniZoomPan.clearExpanded('lightbox');
             return;
           }
         }
@@ -326,6 +318,7 @@
         if (lb && lb.classList.contains('open')) {
           lb.classList.remove('open');
           document.body.classList.remove('cs-lightbox-docked');
+          if (window.CogniZoomPan && window.CogniZoomPan.clearExpanded) window.CogniZoomPan.clearExpanded('lightbox');
           return;
         }
         const modal = document.getElementById('csModalBackdrop');
@@ -702,17 +695,21 @@
       ta.addEventListener('input', () => {
         const inp = document.getElementById('askCognispherePillInput');
         if (inp) inp.value = ta.value;
+        window.__cogniPendingMultilinePrompt = ta.value;
         autoResize();
       });
       ta.addEventListener('keydown', (e) => {
         const settings = loadSettings();
         if (e.key === 'Enter' && !e.shiftKey && settings.enterToSend) {
           e.preventDefault();
-          let val = ta.value.trim();
+          let val = ta.value.replace(/\r\n/g, '\n').trim();
           if (!val) return;
           if (deepSearchActive && !/^deep\s+research/i.test(val)) {
             val = `Research with verified sources: ${val}`;
           }
+          // Preserve exact multiline text (\n, \n\n, indentation, headings, code blocks) —
+          // HTML <input type="text"> silently strips every newline!
+          window.__cogniPendingMultilinePrompt = val;
           const inp = document.getElementById('askCognispherePillInput');
           if (inp) inp.value = val;
           ta.value = '';
@@ -750,11 +747,12 @@
         const ta = document.getElementById('csMultilineTextarea');
         const inp = document.getElementById('askCognispherePillInput');
         if (ta && inp) {
-          let val = ta.value.trim();
+          let val = ta.value.replace(/\r\n/g, '\n').trim();
           if (val) {
             if (deepSearchActive && !/^deep\s+research|^research with verified/i.test(val)) {
               val = `Research with verified sources: ${val}`;
             }
+            window.__cogniPendingMultilinePrompt = val;
             inp.value = val;
             ta.value = '';
             ta.style.height = `${window.innerWidth <= 860 ? 34 : 54}px`;
@@ -864,8 +862,9 @@
       urlInput.placeholder = 'Open any website URL (e.g. https://example.com)';
     }
     const plusBtn = document.getElementById('cogniComposerPlusBtn');
-    if (plusBtn && /browser tabs/i.test(plusBtn.title || '')) {
-      plusBtn.title = 'Attach files, images, audio, video or URL';
+    if (plusBtn) {
+      plusBtn.title = 'Attach files';
+      plusBtn.setAttribute('aria-label', 'Attach files');
     }
     const popHead = document.querySelector('#cogniBrowserAllPopup .cogni-browser-all-head span');
     if (popHead) {
@@ -1005,6 +1004,24 @@
           sessionFileBlobs.set(id, { kind: 'text', url: '', text: txt });
         }).catch(() => { });
       }
+      // Persist uploaded file durably via /api/storage (Phase 3 workspace ready)
+      if (window.CogniStore && typeof window.CogniStore.uploadFile === 'function') {
+        window.CogniStore.uploadFile(f, (typeof activeSessionId === 'string' ? activeSessionId : '') || '')
+          .then((saved) => {
+            if (!saved || !saved.id) return;
+            const curMeta = loadMeta();
+            const item = curMeta.library.find((x) => x.id === id);
+            if (item) {
+              item.durableFileId = saved.id;
+              item.currentVersion = saved.currentVersion || 1;
+              saveMeta(curMeta);
+            }
+            if (window.CogniChatFiles && typeof window.CogniChatFiles.addConversationFile === 'function') {
+              window.CogniChatFiles.addConversationFile(window.__cogniActiveChatId || 'global', saved);
+            }
+          })
+          .catch(() => { });
+      }
     });
     meta.library = meta.library.slice(0, 60);
     saveMeta(meta);
@@ -1133,6 +1150,7 @@
           <div class="cs-recent-item ${isCurrent ? 'active' : ''}" data-chat-id="${escapeHtml(s.id)}" title="${escapeHtml(title)}">
             <span class="cs-recent-title-wrap">
               ${s.pinned ? '<span class="cs-pin-dot" title="Pinned">★</span>' : ''}
+              ${s.branchedFrom ? '<span class="cs-branch-dot" title="Branched chat" style="opacity:0.75;margin-right:3px;font-size:11px;">⎇</span>' : ''}
               <span class="cs-recent-title">${escapeHtml(title)}</span>
             </span>
             <span class="cs-recent-actions">
@@ -1315,9 +1333,34 @@
       if (cb && targetScroll > 0) cb.scrollTop = targetScroll;
     };
 
-    setTimeout(applyRestoredUi, 120);
+    const finishChatReveal = () => {
+      const cb = document.getElementById('cogniAiChatBody');
+      if (cb && cb.querySelector('.cogni-msg')) {
+        applyRestoredUi();
+        document.documentElement.classList.remove('cs-restoring-chat');
+        return true;
+      }
+      return false;
+    };
+
+    // Reveal the restored chat on the VERY frame messages appear (zero Welcome flash!)
+    let rafTries = 0;
+    const pollReveal = () => {
+      if (finishChatReveal() || ++rafTries > 40) {
+        document.documentElement.classList.remove('cs-restoring-chat');
+        return;
+      }
+      requestAnimationFrame(pollReveal);
+    };
+    requestAnimationFrame(pollReveal);
+
     setTimeout(() => {
       applyRestoredUi();
+      document.documentElement.classList.remove('cs-restoring-chat');
+    }, 120);
+    setTimeout(() => {
+      applyRestoredUi();
+      document.documentElement.classList.remove('cs-restoring-chat');
       isRestoringView = false;
     }, 320);
   }
@@ -2005,15 +2048,22 @@
     openModal('Library & Saved Files', `
       <div class="cs-row">
         <button type="button" class="cs-sm-btn primary" id="csLibUploadBtn">+ Upload File</button>
+        <button type="button" class="cs-sm-btn" id="csLibDurableBtn">Open Durable Library</button>
         ${meta.library.length ? '<button type="button" class="cs-sm-btn danger" id="csLibClearBtn">Clear Library List</button>' : ''}
       </div>
-      <div class="cs-artifact-note">TXT, MD, CSV, JSON, source code, images, and PDFs preview inline in the Split Workspace during your session. DOCX/XLSX/PPTX are parsed for Q&amp;A via the backend without claiming inline editing.</div>
+      <div class="cs-artifact-note">PDF, DOCX, XLSX, CSV, PPTX, images, and code files open in the Phase 3 Split-Pane Document Workspace alongside chat with immutable version history. Complex imported Office layouts/animations are flagged honestly rather than silently altered.</div>
       <div style="display:flex;flex-direction:column;gap:8px;">${listHtml}</div>
     `);
 
     document.getElementById('csLibUploadBtn')?.addEventListener('click', () => {
       document.getElementById('cogniHiddenFileInput')?.click();
       closeModal();
+    });
+    document.getElementById('csLibDurableBtn')?.addEventListener('click', () => {
+      closeModal();
+      if (window.CogniStore && typeof window.CogniStore.openLibrary === 'function') {
+        window.CogniStore.openLibrary();
+      }
     });
     document.getElementById('csLibClearBtn')?.addEventListener('click', () => {
       const m = loadMeta();
@@ -2031,7 +2081,11 @@
           const entry = m.library.find((x) => x.id === fid);
           if (entry) {
             closeModal();
-            openFileArtifact(entry);
+            if (entry.durableFileId && window.CogniDocWS && typeof window.CogniDocWS.openFile === 'function') {
+              window.CogniDocWS.openFile(entry.durableFileId);
+            } else {
+              openFileArtifact(entry);
+            }
           }
         } else if (op === 'remove') {
           m.library = m.library.filter((x) => x.id !== fid);
@@ -2728,6 +2782,9 @@
       activeProjectFilter = '';
       renderSidebarHistory(true);
     });
+    window.addEventListener('cogni:sessions-updated', () => {
+      try { renderSidebarHistory(true); } catch (err) {}
+    });
 
     document.getElementById('csHistoryScroll').addEventListener('click', (e) => {
       const actBtn = e.target.closest('.cs-recent-act[data-op]');
@@ -2801,33 +2858,160 @@
     }
   }
 
-  function prettifyProviderName(id) {
-    const map = {
-      gemini: 'Google Gemini',
-      groq: 'Groq',
-      openrouter: 'OpenRouter',
-      mistral: 'Mistral AI',
-      nvidia: 'NVIDIA NIM',
-      zhipu: 'Z.AI (Zhipu GLM)',
-      requesty: 'Requesty',
-      openai: 'OpenAI',
-      anthropic: 'Anthropic',
-      ollama: 'Ollama (Local)',
-      ovhcloud: 'OVHcloud AI',
-      scaleway: 'Scaleway',
+  // Centralized Dynamic Provider Identity Registry (accessible dark-mode accents)
+  const PROVIDER_IDENTITIES = {
+    openai: { label: 'OpenAI', accent: '#34d399', tint: 'rgba(52, 211, 153, 0.12)' },
+    gemini: { label: 'Google Gemini', accent: '#60a5fa', tint: 'rgba(96, 165, 250, 0.12)' },
+    anthropic: { label: 'Anthropic Claude', accent: '#fb923c', tint: 'rgba(251, 146, 60, 0.12)' },
+    deepseek: { label: 'DeepSeek', accent: '#22d3ee', tint: 'rgba(34, 211, 238, 0.12)' },
+    groq: { label: 'Groq', accent: '#facc15', tint: 'rgba(250, 204, 21, 0.12)' },
+    mistral: { label: 'Mistral AI', accent: '#f97316', tint: 'rgba(249, 115, 22, 0.12)' },
+    nvidia: { label: 'NVIDIA NIM', accent: '#a3e635', tint: 'rgba(163, 230, 53, 0.12)' },
+    openrouter: { label: 'OpenRouter', accent: '#a78bfa', tint: 'rgba(167, 139, 250, 0.12)' },
+    cloudflare: { label: 'Cloudflare Workers AI', accent: '#fb923c', tint: 'rgba(251, 146, 60, 0.12)' },
+    zhipu: { label: 'Z.AI (Zhipu GLM)', accent: '#38bdf8', tint: 'rgba(56, 189, 248, 0.12)' },
+    requesty: { label: 'Requesty', accent: '#c084fc', tint: 'rgba(192, 132, 252, 0.12)' },
+    ollama: { label: 'Ollama (Local)', accent: '#a1a1aa', tint: 'rgba(161, 161, 170, 0.14)' },
+    ovhcloud: { label: 'OVHcloud AI', accent: '#60a5fa', tint: 'rgba(96, 165, 250, 0.12)' },
+    scaleway: { label: 'Scaleway', accent: '#c084fc', tint: 'rgba(192, 132, 252, 0.12)' },
+  };
+
+  function getProviderIdentity(id, fallbackLabel) {
+    const key = String(id || '').toLowerCase().trim();
+    if (PROVIDER_IDENTITIES[key]) return PROVIDER_IDENTITIES[key];
+    // Deterministic accessible fallback identity for any newly added provider
+    const label = fallbackLabel || (id ? String(id) : 'CogniSphere Router');
+    let hash = 0;
+    for (let i = 0; i < key.length; i++) hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    const hue = Math.abs(hash) % 360;
+    return {
+      label,
+      accent: key ? `hsl(${hue}, 68%, 68%)` : '#b8b8b8',
+      tint: key ? `hsla(${hue}, 68%, 68%, 0.12)` : 'rgba(255,255,255,0.08)',
     };
-    return map[String(id || '').toLowerCase()] || (id ? String(id) : 'CogniSphere AI');
   }
 
-  function recordActivityEvent(run, label, status, detail, ts) {
-    if (!run) return;
-    run.events.push({
-      time: fmtTimeShort(ts || Date.now()),
-      label: String(label || ''),
-      status: String(status || ''),
+  function prettifyProviderName(id) {
+    return getProviderIdentity(id).label;
+  }
+
+  // Smart user-respecting auto-scroll: only follows stream when user is near the bottom
+  function installSmartScrollManager() {
+    if (window.__csSmartScrollInstalled) return;
+    window.__csSmartScrollInstalled = true;
+    let userPinnedBottom = true;
+
+    const getScrollEl = () => document.getElementById('cogniAiChatBody');
+    const isNearBottom = (el, threshold = 150) => {
+      if (!el) return true;
+      return (el.scrollHeight - el.scrollTop - el.clientHeight) <= threshold;
+    };
+
+    const ensureJumpBtn = () => {
+      let btn = document.getElementById('csJumpLatestBtn');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'csJumpLatestBtn';
+        btn.className = 'cs-jump-latest-btn';
+        btn.setAttribute('aria-label', 'Jump to latest message');
+        btn.textContent = '↓ Jump to latest';
+        btn.hidden = true;
+        btn.addEventListener('click', () => {
+          const el = getScrollEl();
+          if (el) {
+            userPinnedBottom = true;
+            el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+          }
+          btn.hidden = true;
+        });
+        document.body.appendChild(btn);
+      }
+      return btn;
+    };
+
+    const bindScrollListener = () => {
+      const el = getScrollEl();
+      if (!el || el.dataset.csScrollBound) return;
+      el.dataset.csScrollBound = '1';
+      el.addEventListener('scroll', () => {
+        userPinnedBottom = isNearBottom(el, 140);
+        const btn = document.getElementById('csJumpLatestBtn');
+        if (btn && userPinnedBottom) btn.hidden = true;
+      }, { passive: true });
+    };
+
+    window.cogniSmartScrollToBottom = (el, force = false) => {
+      bindScrollListener();
+      const target = el || getScrollEl();
+      if (!target) return false;
+      if (force || userPinnedBottom || isNearBottom(target, 160)) {
+        target.scrollTop = target.scrollHeight;
+        const btn = document.getElementById('csJumpLatestBtn');
+        if (btn) btn.hidden = true;
+        return true;
+      }
+      const btn = ensureJumpBtn();
+      btn.hidden = false;
+      return false;
+    };
+
+    window.cogniIsNearChatBottom = () => isNearBottom(getScrollEl(), 150);
+    setTimeout(bindScrollListener, 400);
+  }
+  installSmartScrollManager();
+  window.CogniProviderIdentities = {
+    map: PROVIDER_IDENTITIES,
+    get: getProviderIdentity,
+  };
+
+  const PHASE_LABELS = {
+    understanding: 'Request Understanding',
+    routing: 'AI Routing',
+    files: 'File Processing',
+    research: 'Research',
+    diagram: 'Diagram Construction',
+    response: 'Response',
+  };
+  const PHASE_ORDER = ['understanding', 'files', 'routing', 'research', 'diagram', 'response'];
+
+  function upsertActivity(run, { eventId, activityId, phase, label, status, detail, ts }) {
+    if (!run || !activityId) return false;
+    if (eventId && run.seenEventIds.has(eventId)) return false;
+    if (eventId) run.seenEventIds.add(eventId);
+
+    const normStatus = (st) => {
+      const s = String(st || '').toLowerCase();
+      if (/^(completed|done|sent|ready|finished)$/.test(s)) return 'completed';
+      if (/^(failed|error)$/.test(s)) return 'failed';
+      if (/^(cancelled|canceled|aborted)$/.test(s)) return 'cancelled';
+      if (/^(pending|queued|waiting)$/.test(s)) return 'pending';
+      return 'running';
+    };
+
+    const nextStatus = normStatus(status);
+    const existing = run.activities.get(activityId);
+    if (existing) {
+      // Prevent regressing a completed activity back to running on late duplicate events
+      if (existing.status === 'completed' && nextStatus === 'running') return false;
+      const unchanged = existing.status === nextStatus && existing.detail === String(detail || existing.detail) && existing.label === String(label || existing.label);
+      if (unchanged) return false;
+      existing.status = nextStatus;
+      if (label) existing.label = String(label);
+      if (detail) existing.detail = String(detail);
+      existing.time = fmtTimeShort(ts || Date.now());
+      return true;
+    }
+
+    run.activities.set(activityId, {
+      activityId,
+      phase: phase || 'understanding',
+      label: String(label || activityId),
+      status: nextStatus,
       detail: String(detail || ''),
+      time: fmtTimeShort(ts || Date.now()),
     });
-    if (run.events.length > 24) run.events.shift();
+    return true;
   }
 
   function installRealActivityObserver() {
@@ -2850,14 +3034,34 @@
         startedAt: Date.now(),
         provider: '',
         model: '',
-        status: 'Generating response',
+        status: 'Understanding your question…',
         state: 'active',
         latencyMs: 0,
         tokens: null,
-        events: [],
-        attachedTo: false,
+        hasStreamedText: false,
+        activities: new Map(),
+        seenEventIds: new Set(),
+        diagramNodes: 0,
+        diagramEdges: 0,
       };
-      recordActivityEvent(run, 'Request', 'sent', attCount > 0 ? `Sending prompt with ${attCount} attached file${attCount > 1 ? 's' : ''}` : 'Sending prompt to AI router', run.startedAt);
+      upsertActivity(run, {
+        activityId: 'understanding:req',
+        phase: 'understanding',
+        label: 'Understanding question',
+        status: 'completed',
+        detail: attCount > 0 ? `Received with ${attCount} attached file${attCount > 1 ? 's' : ''}` : 'Analyzing request',
+        ts: run.startedAt,
+      });
+      if (attCount > 0) {
+        upsertActivity(run, {
+          activityId: 'files:attachments',
+          phase: 'files',
+          label: 'Processing files',
+          status: 'running',
+          detail: `${attCount} file${attCount > 1 ? 's' : ''} included`,
+          ts: run.startedAt,
+        });
+      }
       realActivityRuns.push(run);
       if (realActivityRuns.length > 25) realActivityRuns.shift();
       activeActivityRun = run;
@@ -2869,12 +3073,11 @@
           run.state = 'failed';
           run.status = `HTTP ${res.status} error`;
           run.latencyMs = Date.now() - run.startedAt;
-          recordActivityEvent(run, 'Router', 'error', `Request failed with HTTP ${res.status}`);
+          upsertActivity(run, { activityId: 'routing:error', phase: 'routing', label: 'AI router', status: 'failed', detail: `Request failed (HTTP ${res.status})` });
           if (activeActivityRun === run) activeActivityRun = null;
           renderActivityBars();
           return res;
         }
-        // Read a non-blocking clone so the primary stream is untouched
         const clone = res.clone();
         if (ctype.includes('text/event-stream') && clone.body && typeof clone.body.getReader === 'function') {
           (async () => {
@@ -2882,6 +3085,7 @@
               const reader = clone.body.getReader();
               const dec = new TextDecoder();
               let buf = '';
+              let dirty = false;
               const handleLine = (line) => {
                 const tr = line.trim();
                 if (!tr.startsWith('data:')) return;
@@ -2889,33 +3093,117 @@
                 if (!payload || payload === '[DONE]') return;
                 try {
                   const obj = JSON.parse(payload);
-                  if (obj.type === 'provider') {
+                  if (obj.eventId && run.seenEventIds.has(obj.eventId)) return;
+
+                  if (obj.type === 'response_start') {
+                    run.status = 'Connecting…';
+                    if (window.CogniProgressiveDiagram && typeof window.CogniProgressiveDiagram.beginTurn === 'function') {
+                      window.CogniProgressiveDiagram.beginTurn(obj.requestId || '');
+                    }
+                    dirty = upsertActivity(run, { eventId: obj.eventId, activityId: 'routing:select', phase: 'routing', label: 'Selecting AI provider', status: 'running', detail: 'Choosing best available model', ts: obj.timestamp }) || dirty;
+                  } else if (obj.type === 'provider_selected' || obj.type === 'provider') {
                     if (obj.provider) run.provider = obj.provider;
                     if (obj.model) run.model = obj.model;
-                    run.status = obj.description || obj.state || 'Processing';
-                    recordActivityEvent(run, prettifyProviderName(obj.provider || obj.label), obj.state || 'active', obj.description || '', obj.timestamp);
+                    const pName = prettifyProviderName(obj.provider || obj.label);
+                    const pState = String(obj.state || obj.status || 'running').toLowerCase();
+                    if (/completed/.test(pState)) {
+                      dirty = upsertActivity(run, { eventId: obj.eventId, activityId: `provider:${obj.provider || 'primary'}`, phase: 'routing', label: pName, status: 'completed', detail: obj.model || obj.description || 'Connected', ts: obj.timestamp }) || dirty;
+                    } else if (/failed/.test(pState)) {
+                      dirty = upsertActivity(run, { eventId: obj.eventId, activityId: `provider:${obj.provider || 'primary'}`, phase: 'routing', label: pName, status: 'failed', detail: obj.description || 'Unavailable', ts: obj.timestamp }) || dirty;
+                    } else if (/skipped/.test(pState)) {
+                      dirty = upsertActivity(run, { eventId: obj.eventId, activityId: `provider:${obj.provider || 'primary'}`, phase: 'routing', label: pName, status: 'cancelled', detail: obj.description || 'Skipped', ts: obj.timestamp }) || dirty;
+                    } else {
+                      run.status = 'Connecting…';
+                      dirty = upsertActivity(run, { eventId: obj.eventId, activityId: 'routing:select', phase: 'routing', label: 'Selecting AI provider', status: 'completed', detail: `Selected ${pName}`, ts: obj.timestamp }) || dirty;
+                      dirty = upsertActivity(run, { activityId: `provider:${obj.provider || 'primary'}`, phase: 'routing', label: `Connecting to ${pName}`, status: 'running', detail: obj.model || 'Negotiating stream', ts: obj.timestamp }) || dirty;
+                    }
+                  } else if (obj.type === 'text_delta' || obj.type === 'token') {
+                    // Never create a new row per token — immediately hide thinking dots on first text delta!
+                    run.hasStreamedText = true;
+                    if (window.UniversalActivityIndicator && typeof window.UniversalActivityIndicator.onFirstText === 'function') {
+                      window.UniversalActivityIndicator.onFirstText(run.id);
+                    }
+                    if (run.state === 'active' && run.status !== 'Streaming response…') {
+                      run.status = 'Streaming response…';
+                      dirty = true;
+                    }
                   } else if (obj.type === 'stage' && obj.description) {
-                    run.status = obj.description;
-                    recordActivityEvent(run, obj.stage || 'Stage', obj.status || 'active', obj.description, obj.timestamp);
+                    const st = String(obj.stage || '').toLowerCase();
+                    if (st === 'search' || st === 'research' || st === 'browsing') {
+                      run.status = obj.description;
+                      dirty = upsertActivity(run, { eventId: obj.eventId, activityId: `research:${st}`, phase: 'research', label: st === 'search' ? 'Searching the web' : 'Reviewing sources', status: obj.status || 'running', detail: obj.description, ts: obj.timestamp }) || dirty;
+                    } else if (st === 'domain') {
+                      dirty = upsertActivity(run, { eventId: obj.eventId, activityId: 'understanding:domain', phase: 'understanding', label: 'Identifying task type', status: obj.status || 'completed', detail: obj.description, ts: obj.timestamp }) || dirty;
+                    }
                   } else if (obj.type === 'stream_reset') {
-                    recordActivityEvent(run, 'Failover', 'switched', 'Switched provider and restarted stream cleanly', obj.timestamp);
-                  } else if (obj.type === 'final') {
+                    run.status = 'Switching provider…';
+                    dirty = upsertActivity(run, { activityId: 'routing:failover', phase: 'routing', label: 'Switching provider', status: 'running', detail: 'Restarting stream cleanly on backup', ts: obj.timestamp }) || dirty;
+                  } else if (obj.type === 'metadata') {
                     if (obj.provider) run.provider = obj.provider;
                     if (obj.model) run.model = obj.model;
-                    run.latencyMs = Date.now() - run.startedAt;
+                    if (obj.usage && typeof obj.usage.totalTokens === 'number') run.tokens = obj.usage.totalTokens;
+                  } else if (obj.type === 'final' || obj.type === 'response_complete') {
+                    if (obj.provider) run.provider = obj.provider;
+                    if (obj.model) run.model = obj.model;
+                    run.latencyMs = obj.latencyMs || (Date.now() - run.startedAt);
                     if (obj.usage && typeof obj.usage.totalTokens === 'number') run.tokens = obj.usage.totalTokens;
                     run.state = 'completed';
                     run.status = `Completed (${(run.latencyMs / 1000).toFixed(1)}s)`;
-                    recordActivityEvent(run, prettifyProviderName(run.provider), 'completed', `${run.model || 'model'} · ${run.latencyMs}ms${run.tokens ? ` · ${run.tokens} tokens` : ''}`, obj.timestamp);
+                    if (run.provider) {
+                      upsertActivity(run, { activityId: `provider:${run.provider}`, phase: 'routing', label: `Connected to ${prettifyProviderName(run.provider)}`, status: 'completed', detail: run.model || 'Ready' });
+                    }
+                    if (attCount > 0) {
+                      upsertActivity(run, { activityId: 'files:attachments', phase: 'files', label: 'Processing files', status: 'completed', detail: `${attCount} file${attCount > 1 ? 's' : ''} analyzed` });
+                    }
+                    dirty = upsertActivity(run, {
+                      eventId: obj.eventId,
+                      activityId: 'response:stream',
+                      phase: 'response',
+                      label: 'Response completed',
+                      status: 'completed',
+                      detail: `${run.latencyMs}ms${run.tokens ? ` · ${run.tokens} tokens` : ''}`,
+                      ts: obj.timestamp,
+                    }) || dirty;
                     if (activeActivityRun === run) activeActivityRun = null;
-                  } else if (obj.type === 'error') {
+                  } else if (obj.type === 'error' && !obj.recoverable) {
                     run.state = 'failed';
-                    run.status = obj.error || 'Error';
+                    run.status = obj.error || 'Failed';
                     run.latencyMs = Date.now() - run.startedAt;
-                    recordActivityEvent(run, 'Error', 'failed', obj.error || 'Generation failed', obj.timestamp);
+                    dirty = upsertActivity(run, { eventId: obj.eventId, activityId: 'response:stream', phase: 'response', label: 'Generation failed', status: 'failed', detail: obj.error || 'Error', ts: obj.timestamp }) || dirty;
                     if (activeActivityRun === run) activeActivityRun = null;
+                  } else if (obj.type === 'error' && obj.recoverable) {
+                    run.status = 'Switching provider…';
+                    dirty = upsertActivity(run, { eventId: obj.eventId, activityId: `provider:${obj.provider || 'primary'}`, phase: 'routing', label: prettifyProviderName(obj.provider || 'Provider'), status: 'failed', detail: 'Unavailable — trying backup', ts: obj.timestamp }) || dirty;
+                  } else if (obj.type === 'research_event') {
+                    dirty = upsertActivity(run, {
+                      eventId: obj.eventId,
+                      activityId: obj.activityId || 'research:step',
+                      phase: 'research',
+                      label: obj.displayMessage || obj.description || 'Researching…',
+                      status: obj.status || 'running',
+                      detail: obj.displayMessage || obj.description || '',
+                      ts: obj.timestamp,
+                    }) || dirty;
+                  } else if (obj.type === 'research_sources' && Array.isArray(obj.verifiedSources)) {
+                    run.verifiedSources = obj.verifiedSources;
+                    run.browsingDisabled = Boolean(obj.browsingDisabled);
+                    dirty = true;
+                  } else if (obj.type === 'metadata' && Array.isArray(obj.verifiedSources)) {
+                    run.verifiedSources = obj.verifiedSources;
+                    run.unverifiedCitations = Array.isArray(obj.unverifiedCitations) ? obj.unverifiedCitations : [];
+                    run.browsingDisabled = Boolean(obj.browsingDisabled);
+                  } else if (obj.type && obj.type.startsWith('diagram_')) {
+                    if (window.CogniProgressiveDiagram && typeof window.CogniProgressiveDiagram.handleEvent === 'function') {
+                      window.CogniProgressiveDiagram.handleEvent(obj);
+                    }
+                    if (obj.type === 'diagram_node') run.diagramNodes++;
+                    if (obj.type === 'diagram_edge') run.diagramEdges++;
+                    // Diagram progress renders natively on its own Live Flowchart card (no redundant row inside .uai-feed)
                   }
-                  renderActivityBars();
+                  if (dirty) {
+                    dirty = false;
+                    renderActivityBars();
+                  }
                 } catch (e) { }
               };
               while (true) {
@@ -2939,17 +3227,18 @@
             if (d && d.usage && typeof d.usage.totalTokens === 'number') run.tokens = d.usage.totalTokens;
             run.state = 'completed';
             run.status = `Completed (${(run.latencyMs / 1000).toFixed(1)}s)`;
-            recordActivityEvent(run, prettifyProviderName(run.provider), 'completed', `${run.model || 'model'} · ${run.latencyMs}ms`, Date.now());
+            upsertActivity(run, { activityId: 'response:stream', phase: 'response', label: 'Response completed', status: 'completed', detail: `${run.model || 'model'} · ${run.latencyMs}ms`, ts: Date.now() });
             if (activeActivityRun === run) activeActivityRun = null;
             renderActivityBars();
           }).catch(() => { });
         }
         return res;
       } catch (err) {
-        run.state = 'failed';
-        run.status = 'Network error / cancelled';
+        const isCancel = err && err.name === 'AbortError';
+        run.state = isCancel ? 'cancelled' : 'failed';
+        run.status = isCancel ? 'Cancelled' : 'Connection error';
         run.latencyMs = Date.now() - run.startedAt;
-        recordActivityEvent(run, 'Network', 'failed', err && err.name === 'AbortError' ? 'Generation stopped' : 'Connection error');
+        upsertActivity(run, { activityId: 'response:stream', phase: 'response', label: isCancel ? 'Generation cancelled' : 'Connection error', status: isCancel ? 'cancelled' : 'failed', detail: isCancel ? 'Stopped by user' : 'Network interruption' });
         if (activeActivityRun === run) activeActivityRun = null;
         renderActivityBars();
         throw err;
@@ -2963,60 +3252,116 @@
     const botMsgs = Array.from(chatBody.querySelectorAll('.cogni-msg.bot'));
     if (!botMsgs.length) return;
 
-    // Bind latest unattached run to the latest bot message (live + streaming safe)
     const latestBot = botMsgs[botMsgs.length - 1];
     const latestRun = realActivityRuns[realActivityRuns.length - 1];
     if (latestBot && latestRun && !latestBot.dataset.csActivityId) {
       latestBot.dataset.csActivityId = latestRun.id;
     }
 
+    const uai = window.UniversalActivityIndicator;
     botMsgs.forEach((msg) => {
       const aid = msg.dataset.csActivityId;
       if (!aid) return;
       const run = realActivityRuns.find((r) => r.id === aid);
       if (!run) return;
-      let bar = msg.querySelector(':scope > .cs-activity-bar');
-      if (!bar) {
-        bar = document.createElement('div');
-        bar.className = 'cs-activity-bar';
-        bar.innerHTML = `
-          <div class="cs-activity-head">
-            <span class="cs-activity-summary"></span>
-            <button type="button" class="cs-activity-toggle" aria-expanded="false">Activity ▾</button>
-          </div>
-          <div class="cs-activity-log" hidden></div>
-        `;
-        bar.querySelector('.cs-activity-toggle').addEventListener('click', (e) => {
-          const btn = e.currentTarget;
-          const logEl = bar.querySelector('.cs-activity-log');
-          const willOpen = logEl.hasAttribute('hidden');
-          if (willOpen) logEl.removeAttribute('hidden');
-          else logEl.setAttribute('hidden', '');
-          btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-          btn.textContent = willOpen ? 'Activity ▴' : 'Activity ▾';
-        });
-        msg.prepend(bar);
-      }
-      const provText = run.provider ? prettifyProviderName(run.provider) : 'CogniSphere Router';
-      const modelPart = run.model ? ` — ${run.model}` : '';
-      const summaryText = `✦ ${provText}${modelPart} — ${run.status}`;
-      const sumEl = bar.querySelector('.cs-activity-summary');
-      if (sumEl && sumEl.textContent !== summaryText) sumEl.textContent = summaryText;
-      bar.dataset.state = run.state;
+      // Remove any legacy card/button bars so ONLY clean progressive inline activity rows appear!
+      msg.querySelectorAll('.cs-activity-bar').forEach((oldBar) => oldBar.remove());
+      const bubble = msg.querySelector(':scope > .cogni-msg-bubble') || msg;
+      if (!uai) return;
 
-      const logEl = bar.querySelector('.cs-activity-log');
-      const sig = run.events.map((ev) => `${ev.time}|${ev.label}|${ev.status}|${ev.detail}`).join(';;');
-      if (logEl && logEl.dataset.sig !== sig) {
-        logEl.dataset.sig = sig;
-        logEl.innerHTML = run.events.map((ev) => `
-          <div class="cs-activity-evt">
-            <span class="cs-activity-time">${escapeHtml(ev.time)}</span>
-            <span class="cs-activity-ev-label">${escapeHtml(ev.label)}</span>
-            <span class="cs-activity-ev-detail">${escapeHtml(ev.detail || ev.status)}</span>
-          </div>
-        `).join('');
+      if (run.hasStreamedText && typeof uai.onFirstText === 'function') {
+        uai.onFirstText(run.id, bubble);
+      } else if (!run.activities.size && run.state === 'active' && typeof uai.showThinking === 'function') {
+        uai.showThinking(run.id, bubble);
+      }
+
+      // Forward ONLY real tool/external operations to the compact collapsible pill (no internal checklist!)
+      for (const ev of run.activities.values()) {
+        if (!['research', 'files', 'image_generation', 'image_analysis', 'media', 'database', 'api'].includes(ev.phase || '') && ev.status !== 'failed' && ev.status !== 'cancelled') {
+          continue;
+        }
+        const displayMsg = ev.detail && !ev.label.toLowerCase().includes(ev.detail.toLowerCase())
+          ? (ev.phase === 'research' || ev.phase === 'files' ? ev.detail : ev.label)
+          : ev.label;
+        uai.update({
+          requestId: run.id,
+          activityId: ev.activityId,
+          operationType: ev.phase || 'text',
+          status: ev.status,
+          provider: ev.activityId.startsWith('provider:') ? ev.activityId.slice(9) : run.provider,
+          model: run.model,
+          displayMessage: displayMsg,
+        }, bubble);
+      }
+
+      if (run.state === 'completed') {
+        uai.completeAll(run.id);
+        renderVerifiedSourcesSection(bubble, run);
       }
     });
+  }
+
+  function renderVerifiedSourcesSection(bubble, run) {
+    if (!bubble || !run || !Array.isArray(run.verifiedSources) || !run.verifiedSources.length) return;
+    // Never show premature/duplicate sources inside visual website reader responses or before answer body exists
+    if (bubble.querySelector('.cvr-wrap, .cvr-sources-section, .cs-sources-section, .cogni-micro-sources')) return;
+    const bodyText = String(bubble.textContent || '');
+    if (bodyText.trim().length < 24) return;
+    const urlHits = (bodyText.match(/https?:\/\/[^\s)>"'\]]+/gi) || []).length;
+    const linkHits = bubble.querySelectorAll('a[href^="https://"], a[href^="http://"]').length;
+    if (/\b(?:sources\s*(?:&|and)\s*references|references|verified\s+sources)\b/i.test(bodyText) && (linkHits >= 1 || urlHits >= 1)) {
+      return;
+    }
+    const qStop = new Set(['what','are','the','latest','key','new','how','why','for','and','with','from','about','this','that','explain','tell','state','future','current','development','developments','update','updates','feature','features','model','models','ai','2024','2025','2026','2027']);
+    const qWords = String((run && run.query) || '').toLowerCase().replace(/[^a-z0-9.\s-]+/g, ' ').split(/\s+/).filter((w) => w.length >= 3 && !qStop.has(w));
+    const seen = new Set();
+    const clean = run.verifiedSources.filter((s) => {
+      if (!s || !/^https?:\/\//i.test(String(s.url || ''))) return false;
+      try {
+        const h = new URL(s.url).hostname.replace(/^www\./i, '').toLowerCase();
+        if (!h || /^(?:localhost|127\.0\.0\.1|cognisphere)/i.test(h)) return false;
+        if (qWords.length && /github\.com/i.test(h)) {
+          const hay = `${s.title || ''} ${s.url || ''} ${s.snippet || ''}`.toLowerCase();
+          if (!qWords.some((w) => hay.includes(w))) return false;
+        }
+        const key = s.url.replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      } catch { return false; }
+    });
+    if (!clean.length) return;
+    const esc = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const sec = document.createElement('section');
+    sec.className = 'cs-sources-section';
+    sec.dataset.responseId = String(run.id || '');
+    sec.setAttribute('aria-label', 'Sources and References');
+    sec.innerHTML = `<h3 class="cs-sources-heading">Sources &amp; References</h3><ol class="cs-sources-list">${
+      clean.map((s, idx) => {
+        const citeNum = idx + 1;
+        let host = '';
+        try { host = new URL(s.url).hostname.replace(/^www\./i, ''); } catch { host = ''; }
+        const label = s.title || host || s.url;
+        return `<li class="cs-source-item" id="cs-src-${esc(run.id || 'r')}-${citeNum}" data-cite-id="${citeNum}">` +
+          `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" class="cs-source-link">${esc(label)}</a>` +
+          (host && !label.toLowerCase().includes(host.toLowerCase()) ? ` <span class="cs-source-host-plain">— ${esc(host)}</span>` : '') +
+          `</li>`;
+      }).join('')
+    }</ol>`;
+    // Bind any inline citation links [n] matching a verified source URL to highlight its source card
+    const bodyRoot = bubble.querySelector('.cogni-main-body-copy');
+    if (bodyRoot) {
+      bodyRoot.querySelectorAll('a[href^="http"]').forEach((a) => {
+        const matchIdx = clean.findIndex((s) => s.url.replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase() === a.href.replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase());
+        if (matchIdx >= 0 && /^\[?\d+\]?$/.test(String(a.textContent || '').trim())) {
+          a.classList.add('cs-inline-cite');
+          a.title = `Source [${matchIdx + 1}]: ${clean[matchIdx].title || clean[matchIdx].url}`;
+        }
+      });
+    }
+    const actionsBar = bubble.querySelector('.cogni-bot-actions-bar');
+    if (actionsBar && actionsBar.parentNode === bubble) bubble.insertBefore(sec, actionsBar);
+    else bubble.appendChild(sec);
   }
 
   const WRITING_META_HEADING_RE = /^(?:sources(?:\s*(?:&|and)\s*references)?|references|citations|related\s+questions|suggested\s+follow-?ups?|follow-?up\s+questions|further\s+reading|next\s+steps?\s*&\s*sources)\s*:?\s*$/i;

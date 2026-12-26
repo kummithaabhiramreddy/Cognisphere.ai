@@ -6,10 +6,25 @@
   "cleanUrls": true,
   "functions": {
     "api/*.js": {
-      "includeFiles": "ai/**"
+      "includeFiles": "ai/**",
+      "maxDuration": 60
     }
   },
   "headers": [
+    {
+      "source": "/api/chat",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-transform" },
+        { "key": "X-Accel-Buffering", "value": "no" }
+      ]
+    },
+    {
+      "source": "/api/research",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-transform" },
+        { "key": "X-Accel-Buffering", "value": "no" }
+      ]
+    },
     {
       "source": "/(.*)",
       "headers": [

@@ -3,6 +3,7 @@
 // Vercel serverless health endpoint: GET /api/health
 // Exposes ONLY boolean readiness & sanitized provider health (never API keys or secrets).
 const chatHandler = require('../ai/chat.js');
+const cloudStorage = require('../ai/cloud-storage.js');
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', process.env.ALLOWED_ORIGIN || '*');
@@ -42,8 +43,21 @@ module.exports = async (req, res) => {
       '/api/memory',
       '/api/multimodal',
       '/api/agent',
+      '/api/storage',
+      '/api/files',
+      '/api/auth',
+      '/api/orchestrate',
+      '/api/visual-inspect',
     ],
     capabilities: {
+      authMode: (process.env.COGNI_AUTH_REQUIRED === '1' || process.env.VERCEL === '1' || process.env.NODE_ENV === 'production') ? 'enforced' : 'local_dev',
+      authSecretConfigured: String(process.env.AUTH_SECRET || process.env.COGNI_SESSION_SECRET || '').trim().length >= 16,
+      tursoConfigured: cloudStorage.isTursoConfigured(),
+      supabaseStorageConfigured: cloudStorage.isSupabaseStorageConfigured(),
+      r2Configured: cloudStorage.isR2Configured(),
+      objectStorageProvider: cloudStorage.getObjectStorageProvider(),
+      cloudStorageReady: cloudStorage.isCloudReady(),
+      productionStorageConfigured: Boolean(process.env.VERCEL !== '1' || cloudStorage.isCloudReady() || process.env.COGNI_EXTERNAL_STORAGE_READY),
       sqliteMemory: sqliteAvailable,
       chatProviders: {
         gemini: Boolean(process.env.GEMINI_API_KEY),
@@ -75,6 +89,8 @@ module.exports = async (req, res) => {
       deepResearch: true,
       multimodalParser: true,
       autonomousAgent: true,
+      orchestrator: true,
+      visualWebInspector: true,
     },
     providerRouter: routerSnapshot,
   });

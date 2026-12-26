@@ -291,12 +291,12 @@ async function runCoreSuite() {
   {
     const mem = CogniCore.createMemoryManager();
     const secretSave = mem.handleCommand('remember my api_key=AIzaSyDUMMYKEY12345678901234567890');
-    const evLeak = CogniCore.evaluateResponse('Sure! Try Gemini key sk-proj-abcdef1234567890abcdef1234567890 right now.');
+    const evLeak = CogniCore.evaluateResponse('I am Gemini. Try api key sk-proj-abcdef1234567890abcdef1234567890 right now.');
     const pass = /security|did not save/i.test(secretSave) &&
       !evLeak.text.includes('sk-proj-') &&
-      !evLeak.text.includes('Gemini') &&
-      evLeak.text.includes('CogniSphere AI') &&
-      evLeak.text.includes('[REDACTED_SECRET]');
+      !evLeak.text.includes('I am Gemini') &&
+      evLeak.text.includes('[REDACTED_SECRET]') &&
+      CogniCore.evaluateResponse('OpenAI released GPT-6.2 Cyber and Perplexity (PPL) measures uncertainty.', { preserveEntityNames: true }).text.includes('OpenAI released GPT-6.2 Cyber and Perplexity');
 
     addResult({
       id: 'SEC-01',
