@@ -3501,9 +3501,14 @@ body.cogni-chatgpt-app .cs-doc-card a {
   }
 }
 
+.cpd-edge {
+  stroke-dasharray: none;
+  stroke-dashoffset: 0;
+}
+
 .cpd-edge.is-drawing {
-  stroke-dasharray: 240;
-  stroke-dashoffset: 240;
+  stroke-dasharray: var(--cpd-len, 1200);
+  stroke-dashoffset: var(--cpd-len, 1200);
   animation: cpdEdgeDraw 0.38s ease-out forwards;
 }
 
@@ -3511,6 +3516,16 @@ body.cogni-chatgpt-app .cs-doc-card a {
   to {
     stroke-dashoffset: 0;
   }
+}
+
+#cpdFullscreenModal .cpd-edge {
+  stroke-dasharray: none !important;
+  stroke-dashoffset: 0 !important;
+  animation: none !important;
+}
+
+#cpdFullscreenModal .cpd-fs-svg {
+  overflow: visible !important;
 }
 
 /* Compact secondary provider status line below the answer */

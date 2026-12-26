@@ -63,6 +63,21 @@
     writeSavedStore(list);
   }
 
+  function normalizeSvgEdges(rootEl) {
+    if (!rootEl || !rootEl.querySelectorAll) return;
+    rootEl.querySelectorAll('.cpd-edge').forEach((p) => {
+      p.classList.remove('is-drawing');
+      p.removeAttribute('stroke-dasharray');
+      p.removeAttribute('stroke-dashoffset');
+      if (p.style) {
+        p.style.strokeDasharray = '';
+        p.style.strokeDashoffset = '';
+        p.style.animation = 'none';
+        p.style.removeProperty('--cpd-len');
+      }
+    });
+  }
+
   function restoreSavedCards() {
     const chatBody = document.getElementById('cogniAiChatBody');
     if (!chatBody) return;
@@ -90,6 +105,7 @@
       if (!restored || !restored.querySelector('svg')) continue;
       restored.classList.remove('is-streaming');
       restored.classList.add('is-complete');
+      normalizeSvgEdges(restored);
       const dl = restored.querySelector('[data-cpd-dl]');
       if (dl) dl.hidden = false;
       const footer = bubble.querySelector(':scope > .cogni-bot-actions-bar');
@@ -251,16 +267,33 @@
       heights.push(n.h);
     }
 
+    // Pre-count bypass/feedback edges so viewBox padding ALWAYS encloses every curved loop cleanly
+    let bypassCount = 0;
+    const orderById = new Map();
+    {
+      let idxTmp = 0;
+      for (const nId of state.nodes.keys()) orderById.set(nId, idxTmp++);
+    }
+    for (const e of state.edges.values()) {
+      const sOrd = orderById.get(e.from);
+      const dOrd = orderById.get(e.to);
+      if (sOrd === undefined || dOrd === undefined) continue;
+      if (Math.abs(dOrd - sOrd) > 1 || dOrd < sOrd) bypassCount++;
+    }
+
     if (state.direction === 'TD') {
       const sumH = heights.reduce((a, b) => a + b, 0);
-      const totalW = Math.max(380, nodeW + padX * 2 + 44);
+      // Cubic Bézier peaks at ~0.75 * controlOffset; pad by full controlOffset + margin so nothing ever clips
+      const maxCtrlOffset = bypassCount > 0 ? (32 + Math.min(bypassCount, 14) * 10) : 0;
+      const sidePad = Math.max(74, maxCtrlOffset + 28);
+      const totalW = nodeW + sidePad * 2;
       const totalH = padY * 2 + sumH + (count - 1) * gap;
       state.svg.setAttribute('viewBox', `0 0 ${totalW} ${totalH}`);
       state.svg.style.maxWidth = `${totalW}px`;
       let yCur = padY;
       let i = 0;
       for (const n of state.nodes.values()) {
-        n.x = (totalW - nodeW) / 2;
+        n.x = sidePad;
         n.y = yCur;
         n._order = i;
         n.g.setAttribute('transform', `translate(${n.x}, ${n.y})`);
@@ -269,8 +302,10 @@
       }
     } else {
       const maxH = Math.max(56, ...heights);
+      const maxBottomOffset = bypassCount > 0 ? (28 + Math.min(bypassCount, 14) * 10) : 0;
+      const bottomPad = Math.max(38, maxBottomOffset + 20);
       const totalW = padX * 2 + count * nodeW + (count - 1) * gap;
-      const totalH = maxH + padY * 2 + 34;
+      const totalH = maxH + padY + bottomPad;
       state.svg.setAttribute('viewBox', `0 0 ${totalW} ${totalH}`);
       state.svg.style.minWidth = `${Math.min(totalW, 740)}px`;
       let i = 0;
@@ -297,7 +332,8 @@
           const xEdge = side > 0 ? src.x + src.w : src.x;
           const y1 = src.y + src.h / 2;
           const y2 = dst.y + dst.h / 2;
-          const cx = xEdge + side * (36 + (bypassIdx * 10));
+          const lane = Math.floor(bypassIdx / 2);
+          const cx = xEdge + side * (32 + Math.min(lane, 8) * 14);
           d = `M ${xEdge} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${xEdge + side * 2} ${y2}`;
           bypassIdx++;
         } else {
@@ -325,6 +361,12 @@
         }
       }
       e.path.setAttribute('d', d);
+      if (e.path.classList.contains('is-drawing') && typeof e.path.getTotalLength === 'function') {
+        try {
+          const len = Math.ceil(e.path.getTotalLength()) + 8;
+          if (Number.isFinite(len) && len > 0) e.path.style.setProperty('--cpd-len', String(len));
+        } catch {}
+      }
     }
   }
 
@@ -421,6 +463,7 @@
     if (evt.type === 'diagram_complete') {
       state.card.classList.remove('is-streaming');
       state.card.classList.add('is-complete');
+      normalizeSvgEdges(state.svg);
       const statusEl = state.card.querySelector('.cpd-status');
       if (statusEl) statusEl.textContent = `${state.nodes.size} nodes · ${state.edges.size} links`;
       const dlBtn = state.card.querySelector('[data-cpd-dl]');
@@ -490,6 +533,7 @@
     if (!clone) return;
     clone.removeAttribute('style');
     clone.setAttribute('class', 'cpd-fs-svg');
+    normalizeSvgEdges(clone);
     // Rename marker IDs inside clone to avoid duplicate-ID clashes with inline SVG on page
     const uid = `fs_${Date.now().toString(36)}`;
     clone.querySelectorAll('marker[id]').forEach((mk) => {
@@ -510,9 +554,36 @@
     clone.setAttribute('width', String(fitW));
     clone.setAttribute('height', String(fitH));
     clone.style.display = 'block';
+    clone.style.overflow = 'visible';
     clone.style.width = `${fitW}px`;
     clone.style.height = `${fitH}px`;
     inner.appendChild(clone);
+
+    // Auto-expand viewBox from real rendered bbox so previously saved flowcharts with wide loops never clip!
+    requestAnimationFrame(() => {
+      try {
+        const bb = clone.getBBox();
+        if (bb && bb.width > 0 && bb.height > 0) {
+          const curVb = String(clone.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
+          const minX = Math.min(curVb[0] || 0, Math.floor(bb.x - 16));
+          const minY = Math.min(curVb[1] || 0, Math.floor(bb.y - 16));
+          const maxX = Math.max((curVb[0] || 0) + (curVb[2] || baseW), Math.ceil(bb.x + bb.width + 16));
+          const maxY = Math.max((curVb[1] || 0) + (curVb[3] || baseH), Math.ceil(bb.y + bb.height + 16));
+          const newW = Math.max(1, maxX - minX);
+          const newH = Math.max(1, maxY - minY);
+          if (newW !== baseW || newH !== baseH || minX !== (curVb[0] || 0) || minY !== (curVb[1] || 0)) {
+            clone.setAttribute('viewBox', `${minX} ${minY} ${newW} ${newH}`);
+            const fScale = Math.min(availW / newW, availH / newH, 2.2);
+            const nw = Math.max(180, Math.round(newW * fScale));
+            const nh = Math.max(140, Math.round(newH * fScale));
+            clone.setAttribute('width', String(nw));
+            clone.setAttribute('height', String(nh));
+            clone.style.width = `${nw}px`;
+            clone.style.height = `${nh}px`;
+          }
+        }
+      } catch {}
+    });
 
     const persistState = (z) => {
       if (window.CogniZoomPan && window.CogniZoomPan.saveExpanded) {
