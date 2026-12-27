@@ -117,12 +117,28 @@ function detectBrowserExecutable() {
 
 let _serverlessChromiumCache = null;
 
+function findServerlessChromiumBinDir() {
+  const candidates = [];
+  try {
+    const entry = require.resolve('@sparticuz/chromium');
+    candidates.push(path.resolve(path.dirname(entry), '..', 'bin'));
+  } catch { /* ignore */ }
+  candidates.push(path.join(process.cwd(), 'node_modules', '@sparticuz', 'chromium', 'bin'));
+  candidates.push(path.join(__dirname, '..', 'node_modules', '@sparticuz', 'chromium', 'bin'));
+  for (const dir of candidates) {
+    try {
+      if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir;
+    } catch { /* ignore */ }
+  }
+  return '';
+}
+
 function isServerlessChromiumInstalled() {
   try {
-    require.resolve('@sparticuz/chromium/package.json');
+    require.resolve('@sparticuz/chromium');
     return true;
   } catch {
-    return false;
+    return Boolean(findServerlessChromiumBinDir());
   }
 }
 
@@ -138,11 +154,7 @@ async function resolveServerlessChromium() {
       throw new Error('@sparticuz/chromium export missing executablePath()');
     }
     try { Chromium.setGraphicsMode = false; } catch { /* ignore */ }
-    let binDir;
-    try {
-      const candidate = path.join(path.dirname(require.resolve('@sparticuz/chromium/package.json')), 'bin');
-      if (fs.existsSync(candidate)) binDir = candidate;
-    } catch { /* let @sparticuz/chromium resolve default */ }
+    const binDir = findServerlessChromiumBinDir() || undefined;
     const execPath = await Chromium.executablePath(binDir);
     if (!execPath || !fs.existsSync(execPath)) {
       throw new Error('Extracted serverless Chromium binary not found');

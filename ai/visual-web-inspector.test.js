@@ -358,6 +358,7 @@ async function run() {
         assert.strictEqual(Inspector.classifyHref('', base).valid, false);
         assert.strictEqual(Inspector.classifyHref('data:text/html,hi', base).valid, false);
         assert.strictEqual(Inspector.classifyHref('mailto:not-an-email', base).valid, false);
+        assert.strictEqual(Inspector.isServerlessChromiumInstalled(), true, 'Expected @sparticuz/chromium to resolve cleanly via main export');
       });
     } else {
       console.log('[SKIP] Local browser unavailable — skipped CDP real-browser tests 7–11.');
