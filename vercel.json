@@ -9,8 +9,12 @@
     { "source": "/api/:route", "destination": "/api/router?__route=:route" }
   ],
   "functions": {
-    "api/*.js": {
+    "api/health.js": {
       "includeFiles": "ai/**",
+      "maxDuration": 30
+    },
+    "api/router.js": {
+      "includeFiles": "{ai/**,node_modules/@sparticuz/chromium/bin/**}",
       "maxDuration": 60
     }
   },

@@ -468,11 +468,12 @@ function synthesizeAdaptiveReport({ pages = [], overallAudit = null, additionalP
       url: p.finalUrl || p.url || '',
       ok: p.accessStatus === 'ok',
     })),
-    showPerfChart: Boolean(perf.measuredPages > 0 && [perf.ttfbMs, perf.domContentLoadedMs, perf.fcpMs, perf.lcpMs, perf.loadTimeMs].some((v) => typeof v === 'number' && v > 0)),
+    showPerfChart: Boolean(perf.measuredPages > 0 && [perf.ttfbMs, perf.domContentLoadedMs, perf.domCompleteMs, perf.fcpMs, perf.lcpMs, perf.loadTimeMs].some((v) => typeof v === 'number' && v > 0)),
     perfBars: perf.measuredPages > 0
       ? [
           { label: 'TTFB', value: perf.ttfbMs },
           { label: 'DCL', value: perf.domContentLoadedMs },
+          { label: 'DOMC', value: perf.domCompleteMs },
           { label: 'FCP', value: perf.fcpMs },
           { label: 'LCP', value: perf.lcpMs },
           { label: 'Load', value: perf.loadTimeMs },

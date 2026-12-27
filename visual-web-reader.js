@@ -569,11 +569,12 @@
 
             `<div class="wir-sub-block" id="wir-d-perf">` +
               `<h3 class="wir-sub-h">Performance Analysis</h3>` +
-              (perf.measuredPages > 0
+              (perf.measuredPages > 0 && perf.measurementSource !== 'http_fallback'
                 ? renderTimingChart(rep.components?.perfBars) +
                   renderTable(['Metric', 'Value', 'Context'], [
                     ['TTFB', fmtMs(perf.ttfbMs), 'Response start'],
                     ['DOMContentLoaded', fmtMs(perf.domContentLoadedMs), 'DOM parsed'],
+                    ['DOM Complete', fmtMs(perf.domCompleteMs), 'domComplete'],
                     ['Full Load', fmtMs(perf.loadTimeMs), 'loadEventEnd'],
                     ['FCP', fmtMs(perf.fcpMs), 'First Contentful Paint'],
                     ['LCP', fmtMs(perf.lcpMs), 'Largest Contentful Paint'],
@@ -581,8 +582,11 @@
                     ['INP', 'Unavailable', 'Requires live interaction'],
                     ['Requests / Transfer', `${perf.resourceCount ?? 'N/A'} req · ${perf.transferSizeKb ?? 'N/A'} KB`, perf.largeAssets?.length ? `Heavy: ${perf.largeAssets.map((a) => `${a.name} (${a.kb} KB)`).join(', ')}` : 'No assets ≥ 200 KB'],
                   ]) +
-                  (tc ? `<p class="wir-muted-line" style="font-size:12px;">Test conditions: ${esc(tc.browser)} · Desktop ${esc(tc.desktopViewport)} · Mobile ${esc(tc.mobileViewport)} · ${esc(tc.networkCondition)} · Pages: ${Number(tc.sampleCount) || 0}.</p>` : '')
-                : `<p class="wir-muted-line">Performance API measurements are unavailable in this runtime.</p>`) +
+                  (tc ? `<p class="wir-muted-line" style="font-size:12px;">Test conditions: ${esc(tc.browser)} (${esc(tc.executionMode || 'browser_cdp')}) · Desktop ${esc(tc.desktopViewport)} · Mobile ${esc(tc.mobileViewport)} · ${esc(tc.networkCondition)} · Pages: ${Number(tc.sampleCount) || 0}.</p>` : '')
+                : (perf.measuredPages > 0 && perf.measurementSource === 'http_fallback'
+                  ? `<p class="wir-muted-line"><strong>Degraded HTTP/DOM mode:</strong> Live browser rendering metrics (DOMContentLoaded, DOM Complete, FCP, LCP, CLS, INP) are unavailable without Chromium. Raw HTTP fetch time: ${fmtMs(perf.httpElapsedMs)} · HTML payload: ${perf.transferSizeKb ?? 'N/A'} KB.</p>` +
+                    (tc && tc.browserError ? `<p class="wir-muted-line" style="font-size:12px;">Browser fallback reason: ${esc(tc.browserError)}</p>` : '')
+                  : `<p class="wir-muted-line">Performance API measurements are unavailable in this runtime.</p>`)) +
             `</div>` +
 
             `<div class="wir-sub-block" id="wir-d-flow">` +
@@ -707,15 +711,20 @@
               }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
               new Promise((rs) => setTimeout(() => rs(null), 4500)),
             ]);
-            const stopRel = new Set(['help','home','page','site','website','official','portal','app','web','platform','online','the','and','for','with','from']);
+            const stopRel = new Set(['help','helpline','home','page','site','website','official','portal','app','web','platform','online','the','and','for','with','from','human','life','care','info','support','service','services','center','centre','india','provider','emergency','community','system','network']);
             const nameTokens = repName.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((t) => t.length >= 3 && !stopRel.has(t));
+            const brandCore = Array.from(inspectedHosts)[0] ? Array.from(inspectedHosts)[0].split('.')[0].replace(/-/g, '') : '';
+            const isFreeAppHost = /\.(?:vercel\.app|netlify\.app|github\.io|pages\.dev|web\.app)$/i.test(Array.from(inspectedHosts)[0] || '');
             const extras = ((relRes && Array.isArray(relRes.results)) ? relRes.results : []).filter((it) => {
               if (!it || !safeHttpUrl(it.url)) return false;
               let h = '';
               try { h = new URL(it.url).hostname.replace(/^www\./, '').toLowerCase(); } catch { return false; }
-              if (!h || inspectedHosts.has(h) || /youtube\.com|facebook\.com|instagram\.com/i.test(h)) return false;
+              if (!h || inspectedHosts.has(h) || /youtube\.com|facebook\.com|instagram\.com|nimh\.nih\.gov/i.test(h)) return false;
+              const hay = `${it.title || ''} ${it.snippet || ''} ${h}`.toLowerCase();
+              const domainMentioned = brandCore && brandCore.length >= 5 && !stopRel.has(brandCore) && hay.includes(brandCore);
+              if (isFreeAppHost && !domainMentioned) return false;
+              if (domainMentioned) return true;
               if (nameTokens.length < 2) return false;
-              const hay = `${it.title || ''} ${h}`.toLowerCase();
               const matchedCount = nameTokens.filter((tk) => hay.includes(tk)).length;
               return matchedCount >= 2;
             }).slice(0, 3);

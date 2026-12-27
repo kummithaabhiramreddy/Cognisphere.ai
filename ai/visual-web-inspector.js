@@ -115,14 +115,80 @@ function detectBrowserExecutable() {
   return { available: false, path: '', name: '' };
 }
 
+let _serverlessChromiumCache = null;
+
+function isServerlessChromiumInstalled() {
+  try {
+    require.resolve('@sparticuz/chromium/package.json');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveServerlessChromium() {
+  if (process.platform !== 'linux') {
+    return { available: false, path: '', name: '', args: [], error: 'Serverless @sparticuz/chromium targets Linux runtimes only' };
+  }
+  if (_serverlessChromiumCache) return _serverlessChromiumCache;
+  try {
+    const mod = await import('@sparticuz/chromium');
+    const Chromium = (mod && mod.default) || mod;
+    if (!Chromium || typeof Chromium.executablePath !== 'function') {
+      throw new Error('@sparticuz/chromium export missing executablePath()');
+    }
+    try { Chromium.setGraphicsMode = false; } catch { /* ignore */ }
+    let binDir;
+    try {
+      const candidate = path.join(path.dirname(require.resolve('@sparticuz/chromium/package.json')), 'bin');
+      if (fs.existsSync(candidate)) binDir = candidate;
+    } catch { /* let @sparticuz/chromium resolve default */ }
+    const execPath = await Chromium.executablePath(binDir);
+    if (!execPath || !fs.existsSync(execPath)) {
+      throw new Error('Extracted serverless Chromium binary not found');
+    }
+    const rawArgs = Array.isArray(Chromium.args) ? Chromium.args : [];
+    const args = rawArgs.map((a) => (a === "--headless='shell'" ? '--headless=shell' : a));
+    if (!args.some((a) => a.startsWith('--headless'))) args.push('--headless=shell');
+    const resolved = {
+      available: true,
+      path: execPath,
+      name: 'Chromium (Serverless)',
+      args,
+      error: null,
+    };
+    _serverlessChromiumCache = resolved;
+    return resolved;
+  } catch (err) {
+    return {
+      available: false,
+      path: '',
+      name: '',
+      args: [],
+      error: String((err && err.message) || err || 'Failed to initialize @sparticuz/chromium'),
+    };
+  }
+}
+
 function getCapabilityStatus() {
   const browser = detectBrowserExecutable();
   const hasWs = typeof globalThis.WebSocket === 'function';
+  const serverlessInstalled = isServerlessChromiumInstalled();
+  const remoteCdpConfigured = /^wss?:\/\//i.test(String(process.env.BROWSERLESS_WS_URL || '').trim());
   const hasGemini = Boolean(process.env.GEMINI_API_KEY);
   const visionModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const canLaunchBrowser = hasWs && (browser.available || (process.platform === 'linux' && serverlessInstalled) || remoteCdpConfigured);
+  const activeBrowserName = browser.available
+    ? browser.name
+    : (process.platform === 'linux' && serverlessInstalled
+      ? 'Chromium (Serverless)'
+      : (remoteCdpConfigured ? 'Remote Chromium (CDP)' : null));
   return {
-    browserAvailable: browser.available && hasWs,
-    browserName: browser.available ? browser.name : null,
+    browserAvailable: canLaunchBrowser,
+    browserName: activeBrowserName,
+    localBrowserAvailable: browser.available,
+    serverlessChromiumInstalled: serverlessInstalled,
+    remoteCdpConfigured,
     nativeWebSocket: hasWs,
     visionAvailable: hasGemini,
     visionProvider: hasGemini ? 'gemini' : null,
@@ -136,9 +202,9 @@ function getCapabilityStatus() {
       totalTimeoutMs: DEFAULT_TOTAL_TIMEOUT_MS,
       maxScreenshotBytes: MAX_SCREENSHOT_BYTES,
     },
-    note: (browser.available && hasWs)
-      ? `Real headless ${browser.name} rendering & screenshot capture enabled via CDP.`
-      : 'No local Chrome/Edge binary or native WebSocket available in this runtime; falls back honestly to HTTP/DOM text extraction without screenshots.',
+    note: canLaunchBrowser
+      ? `Real headless ${activeBrowserName} rendering & screenshot capture enabled via CDP.`
+      : 'No local Chrome/Edge binary, serverless Chromium, or native WebSocket available in this runtime; falls back honestly to HTTP/DOM text extraction without screenshots.',
   };
 }
 
@@ -407,16 +473,32 @@ function sanitizeUntrustedText(s, maxLen = 4500) {
    Uses Node.js 22+/24 built-in global WebSocket.
    ========================================================================== */
 class CdpBrowser {
-  constructor(execPath, remoteWsUrl = '') {
+  constructor(execPath, remoteWsUrl = '', options = {}) {
     this.execPath = execPath;
     this.remoteWsUrl = String(remoteWsUrl || '').trim();
+    this.customArgs = Array.isArray(options.customArgs) ? options.customArgs : null;
+    this.launchTimeoutMs = Number(options.launchTimeoutMs || 15000);
     this.proc = null;
     this.userDataDir = null;
     this.ws = null;
     this.nextId = 1;
     this.pending = new Map();
     this.eventHandlers = new Map();
+    this._timers = new Set();
     this.closed = false;
+  }
+
+  _trackTimer(timer) {
+    if (!timer) return timer;
+    this._timers.add(timer);
+    if (typeof timer.unref === 'function') timer.unref();
+    return timer;
+  }
+
+  _clearTimer(timer) {
+    if (!timer) return;
+    clearTimeout(timer);
+    this._timers.delete(timer);
   }
 
   async launch() {
@@ -428,40 +510,49 @@ class CdpBrowser {
       wsUrl = this.remoteWsUrl;
     } else {
       this.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogni-cdp-'));
-      const args = [
-        '--headless=new',
-        '--disable-gpu',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-extensions',
-        '--disable-background-networking',
-        '--disable-sync',
-        '--disable-dev-shm-usage',
-        '--mute-audio',
-        '--hide-scrollbars',
-        '--window-size=1280,800',
-        `--user-data-dir=${this.userDataDir}`,
-        '--remote-debugging-port=0',
-        'about:blank',
-      ];
-      this.proc = spawn(this.execPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const baseArgs = this.customArgs && this.customArgs.length
+        ? [...this.customArgs]
+        : [
+            '--headless=new',
+            '--disable-gpu',
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--disable-extensions',
+            '--disable-background-networking',
+            '--disable-sync',
+          ];
+      const ensureFlag = (flag, prefix = flag) => {
+        if (!baseArgs.some((a) => a === flag || a.startsWith(`${prefix}=`))) baseArgs.push(flag);
+      };
+      ensureFlag('--disable-dev-shm-usage');
+      ensureFlag('--mute-audio');
+      ensureFlag('--hide-scrollbars');
+      ensureFlag('--window-size=1280,800', '--window-size');
+      ensureFlag(`--user-data-dir=${this.userDataDir}`, '--user-data-dir');
+      ensureFlag('--remote-debugging-port=0', '--remote-debugging-port');
+      if (!baseArgs.includes('about:blank')) baseArgs.push('about:blank');
+
+      this.proc = spawn(this.execPath, baseArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
 
       wsUrl = await new Promise((resolve, reject) => {
         let buf = '';
-        const timer = setTimeout(() => reject(new Error('Browser CDP startup timed out')), 12000);
+        let settled = false;
+        const done = (fn, val) => {
+          if (settled) return;
+          settled = true;
+          this._clearTimer(timer);
+          fn(val);
+        };
+        const timer = this._trackTimer(setTimeout(() => done(reject, new Error('Browser CDP startup timed out')), this.launchTimeoutMs));
         this.proc.stderr.on('data', (chunk) => {
           buf += chunk.toString('utf8');
           const m = buf.match(/DevTools listening on (ws:\/\/[^\s\r\n]+)/i);
-          if (m) {
-            clearTimeout(timer);
-            resolve(m[1]);
-          }
+          if (m) done(resolve, m[1]);
         });
-        this.proc.once('error', (err) => { clearTimeout(timer); reject(err); });
+        this.proc.once('error', (err) => done(reject, err));
         this.proc.once('exit', (code) => {
-          clearTimeout(timer);
           if (!buf.includes('DevTools listening on')) {
-            reject(new Error(`Browser exited early (code ${code}): ${buf.slice(-240)}`));
+            done(reject, new Error(`Browser exited early (code ${code}): ${buf.slice(-280)}`));
           }
         });
       });
@@ -469,9 +560,9 @@ class CdpBrowser {
 
     this.ws = new globalThis.WebSocket(wsUrl);
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('CDP WebSocket open timeout')), 6000);
-      this.ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
-      this.ws.addEventListener('error', (ev) => { clearTimeout(timer); reject(ev.error || new Error('CDP WebSocket error')); }, { once: true });
+      const timer = this._trackTimer(setTimeout(() => reject(new Error('CDP WebSocket open timeout')), 7000));
+      this.ws.addEventListener('open', () => { this._clearTimer(timer); resolve(); }, { once: true });
+      this.ws.addEventListener('error', (ev) => { this._clearTimer(timer); reject(ev.error || new Error('CDP WebSocket error')); }, { once: true });
     });
 
     this.ws.addEventListener('message', (ev) => {
@@ -480,7 +571,7 @@ class CdpBrowser {
       if (msg.id && this.pending.has(msg.id)) {
         const entry = this.pending.get(msg.id);
         this.pending.delete(msg.id);
-        clearTimeout(entry.timer);
+        this._clearTimer(entry.timer);
         if (msg.error) entry.reject(new Error(msg.error.message || 'CDP error'));
         else entry.resolve(msg.result || {});
       } else if (msg.method) {
@@ -499,15 +590,15 @@ class CdpBrowser {
     const payload = { id, method, params };
     if (sessionId) payload.sessionId = sessionId;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = this._trackTimer(setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`CDP timeout on ${method}`));
-      }, timeoutMs);
+      }, timeoutMs));
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.ws.send(JSON.stringify(payload));
       } catch (err) {
-        clearTimeout(timer);
+        this._clearTimer(timer);
         this.pending.delete(id);
         reject(err);
       }
@@ -529,16 +620,16 @@ class CdpBrowser {
     const key = `${sessionId || ''}:${method}`;
     return new Promise((resolve) => {
       const fn = (params) => {
-        clearTimeout(timer);
+        this._clearTimer(timer);
         const arr = this.eventHandlers.get(key) || [];
         this.eventHandlers.set(key, arr.filter((x) => x !== fn));
         resolve(params);
       };
-      const timer = setTimeout(() => {
+      const timer = this._trackTimer(setTimeout(() => {
         const arr = this.eventHandlers.get(key) || [];
         this.eventHandlers.set(key, arr.filter((x) => x !== fn));
         resolve(null);
-      }, timeoutMs);
+      }, timeoutMs));
       const arr = this.eventHandlers.get(key) || [];
       arr.push(fn);
       this.eventHandlers.set(key, arr);
@@ -568,18 +659,30 @@ class CdpBrowser {
     if (this.closed) return;
     this.closed = true;
     for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer);
+      this._clearTimer(entry.timer);
       entry.reject(new Error('Browser closed'));
     }
     this.pending.clear();
+    for (const t of this._timers) clearTimeout(t);
+    this._timers.clear();
+    this.eventHandlers.clear();
     try { if (this.ws) this.ws.close(); } catch { /* ignore */ }
     if (this.proc) {
-      try { this.proc.kill('SIGTERM'); } catch { /* ignore */ }
-      await new Promise((r) => setTimeout(r, 200));
-      try { if (this.proc.exitCode === null) this.proc.kill('SIGKILL'); } catch { /* ignore */ }
+      const p = this.proc;
+      this.proc = null;
+      try { p.stderr && p.stderr.destroy(); } catch { /* ignore */ }
+      try { p.kill('SIGTERM'); } catch { /* ignore */ }
+      await new Promise((r) => {
+        const t = setTimeout(r, 200);
+        if (typeof t.unref === 'function') t.unref();
+        p.once('exit', () => { clearTimeout(t); r(); });
+      });
+      try { if (p.exitCode === null) p.kill('SIGKILL'); } catch { /* ignore */ }
     }
     if (this.userDataDir) {
-      try { fs.rmSync(this.userDataDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      const dir = this.userDataDir;
+      this.userDataDir = null;
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }
 }
@@ -604,10 +707,12 @@ const DOM_EXTRACTION_SCRIPT = `(() => {
   document.querySelectorAll('header a[href], nav a[href]').forEach((a) => {
     if (navLinks.length >= 20) return;
     const txt = clean(a.textContent, 50);
+    const rawHref = String(a.getAttribute('href') || '').trim();
     const href = a.href || '';
-    if (!txt || !href || navSeen.has(href)) return;
-    navSeen.add(href);
-    navLinks.push({ text: txt, href });
+    const key = href || rawHref;
+    if (!txt || !key || navSeen.has(key)) return;
+    navSeen.add(key);
+    navLinks.push({ text: txt, href, rawHref, hasDownload: a.hasAttribute('download') });
   });
 
   // All links (for multi-page discovery)
@@ -888,8 +993,35 @@ async function inspectSinglePageWithCdp(browser, url, opts = {}) {
     }
 
     await loadPromise;
-    // Allow JS-rendered SPAs / async charts to settle
-    await new Promise((r) => setTimeout(r, opts.jsWaitMs || 1400));
+    // Allow JS-rendered SPAs, async database counters, & charts to hydrate reliably
+    // (polls text + numeric counters and exits early once settled for 2 ticks).
+    const minWaitMs = Math.max(250, Math.min(Number(opts.jsWaitMs || 700), 1200));
+    await new Promise((r) => setTimeout(r, minWaitMs));
+    await browser.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const snap = () => {
+          const t = (document.body && (document.body.innerText || '')) || '';
+          const nums = (t.match(/\\d+/g) || []).slice(0, 12).join(',');
+          return t.length + '|' + nums;
+        };
+        let prev = snap();
+        let stable = 0;
+        const maxSteps = 8;
+        for (let i = 0; i < maxSteps; i++) {
+          await new Promise(r => setTimeout(r, 250));
+          const cur = snap();
+          if (cur === prev) {
+            stable++;
+            if (stable >= 2) break;
+          } else {
+            stable = 0;
+            prev = cur;
+          }
+        }
+        return true;
+      })()`,
+      awaitPromise: true,
+    }, sessionId, 4200).catch(() => null);
 
     // Scroll step-by-step to trigger lazy-loaded images, then return to top
     await browser.send('Runtime.evaluate', {
@@ -971,8 +1103,10 @@ async function inspectSinglePageWithCdp(browser, url, opts = {}) {
           } catch {}
           return {
             measured: true,
+            measurementSource: 'browser_cdp',
             ttfbMs: nav ? round(nav.responseStart - nav.requestStart) : null,
             domContentLoadedMs: nav ? round(nav.domContentLoadedEventEnd) : null,
+            domCompleteMs: nav ? round(nav.domComplete) : null,
             loadTimeMs: nav ? round(nav.loadEventEnd) : null,
             fcpMs: fcpEntry ? round(fcpEntry.startTime) : null,
             lcpMs,
@@ -1229,9 +1363,11 @@ async function analyzePageWithGeminiVision(page, userQuery, opts = {}) {
 
   // Fallback structured explanation when Gemini Vision is disabled or unreachable
   const buildDomOnlyExplanation = (reason = '') => {
-    const cleanParas = (dom.paragraphs || []).map((p) => String(p || '').trim()).filter((p) => p.length >= 40);
+    const modalNoiseRe = /^(?:download this file|tap the settings option|tap enable if prompted|complete installation|this option may not appear)/i;
+    const cleanParas = (dom.paragraphs || []).map((p) => String(p || '').trim()).filter((p) => p.length >= 40 && !modalNoiseRe.test(p));
+    const visLead = sanitizeUntrustedText(dom.visibleText || '', 300).replace(/\s+/g, ' ').trim();
     const leadSummary = [
-      dom.metaDescription || cleanParas[0] || `Page titled "${dom.title || page.url}" containing ${(dom.headings || []).length} headings and ${(dom.links || []).length} links.`,
+      dom.metaDescription || cleanParas[0] || (visLead.length >= 40 ? visLead : `Page titled "${dom.title || page.url}" containing ${(dom.headings || []).length} headings and ${(dom.links || []).length} links.`),
       cleanParas.length >= 2 && cleanParas[0] !== dom.metaDescription ? cleanParas[1].slice(0, 180) : '',
     ].filter(Boolean).join(' ').slice(0, 420);
     const secHighlights = (dom.sections || []).slice(0, 4).map((s) => (
@@ -1502,7 +1638,59 @@ function extractSeoA11yFromRawHtml(rawHtml) {
   return { hasTitle, hasMetaDesc, hasCanonical, hasViewportMeta, hasLangAttr, h1Count, missingAltCount, unlabeledInputsCount, skipLinkPresent };
 }
 
-function extractControlsFromRawHtml(rawHtml) {
+function classifyHref(rawHref, baseUrl = '', opts = {}) {
+  const raw = String(rawHref || '').trim();
+  if (!raw) return { kind: 'invalid', valid: false, resolved: '', reason: 'Empty href' };
+  if (raw.startsWith('#')) {
+    return { kind: 'hash', valid: true, resolved: baseUrl ? `${baseUrl.split('#')[0]}${raw}` : raw, reason: 'In-page anchor' };
+  }
+  if (/^mailto:/i.test(raw)) {
+    const addr = raw.slice(7).split('?')[0].trim();
+    const ok = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(addr) || addr === '';
+    return { kind: 'mailto', valid: ok, resolved: raw, reason: ok ? 'Email link' : `Malformed mailto target: ${raw}` };
+  }
+  if (/^tel:/i.test(raw)) {
+    const num = raw.slice(4).trim();
+    const ok = /[0-9]/.test(num);
+    return { kind: 'tel', valid: ok, resolved: raw, reason: ok ? 'Telephone link' : `Malformed tel target: ${raw}` };
+  }
+  if (/^javascript:/i.test(raw)) {
+    const isVoid = /^javascript:\s*(?:void\(0\)|;|#)?\s*$/i.test(raw);
+    return { kind: 'spa_action', valid: isVoid, resolved: raw, reason: isVoid ? 'JS click handler (not a URL)' : 'Unsafe/non-standard javascript: href' };
+  }
+  if (/^(?:data:|vbscript:|file:)/i.test(raw)) {
+    return { kind: 'invalid', valid: false, resolved: raw, reason: `Unsupported/unsafe protocol in href: ${raw.slice(0, 60)}` };
+  }
+  const isRootRelative = raw.startsWith('/') && !raw.startsWith('//');
+  const isExplicitHttp = /^https?:\/\//i.test(raw) || raw.startsWith('//');
+  let resolvedUrl;
+  try {
+    resolvedUrl = baseUrl ? new URL(raw, baseUrl) : new URL(isExplicitHttp ? (raw.startsWith('//') ? `https:${raw}` : raw) : `https://invalid.local/${raw}`);
+  } catch {
+    return { kind: 'invalid', valid: false, resolved: '', reason: `Malformed URL: ${raw.slice(0, 80)}` };
+  }
+  if (resolvedUrl.protocol !== 'http:' && resolvedUrl.protocol !== 'https:') {
+    return { kind: 'invalid', valid: false, resolved: resolvedUrl.toString(), reason: `Unsupported protocol: ${resolvedUrl.protocol}` };
+  }
+  const DOWNLOAD_EXT_RE = /\.(?:pdf|zip|tar|gz|rar|7z|apk|exe|dmg|pkg|msi|docx?|xlsx?|pptx?|csv)(?:\?|$)/i;
+  if (opts.hasDownload || DOWNLOAD_EXT_RE.test(resolvedUrl.pathname + resolvedUrl.search)) {
+    return { kind: 'download', valid: true, resolved: resolvedUrl.toString(), reason: 'Download link' };
+  }
+  let baseOrigin = '';
+  try { baseOrigin = baseUrl ? new URL(baseUrl).origin : ''; } catch { baseOrigin = ''; }
+  if (isExplicitHttp && baseOrigin && resolvedUrl.origin !== baseOrigin) {
+    return { kind: 'external', valid: true, resolved: resolvedUrl.toString(), reason: 'External HTTPS/HTTP link' };
+  }
+  if (isRootRelative) {
+    return { kind: 'root_relative', valid: true, resolved: resolvedUrl.toString(), reason: 'Root-relative internal link' };
+  }
+  if (!isExplicitHttp) {
+    return { kind: 'relative', valid: true, resolved: resolvedUrl.toString(), reason: 'Relative internal link' };
+  }
+  return { kind: 'absolute_http', valid: true, resolved: resolvedUrl.toString(), reason: 'Internal HTTP/HTTPS link' };
+}
+
+function extractControlsFromRawHtml(rawHtml, baseUrl = '') {
   const s = String(rawHtml || '');
   const buttons = [];
   const btnRe = /<(?:button|a)\b([^>]*)>([\s\S]*?)<\/(?:button|a)>/gi;
@@ -1517,11 +1705,18 @@ function extractControlsFromRawHtml(rawHtml) {
   const navLinks = [];
   const navRe = /<(?:header|nav)\b[^>]*>([\s\S]*?)<\/(?:header|nav)>/gi;
   while ((m = navRe.exec(s)) !== null && navLinks.length < 18) {
-    const aRe = /<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    const aRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
     let am;
     while ((am = aRe.exec(m[1])) !== null && navLinks.length < 18) {
+      const attrs = am[1] || '';
+      const hrefM = attrs.match(/\bhref=["']([^"']*)["']/i);
+      if (!hrefM) continue;
+      const rawHref = decodeBasicEntitiesLite(hrefM[1]).trim();
       const t = decodeBasicEntitiesLite(String(am[2] || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 50);
-      if (t) navLinks.push({ text: t, href: am[1] });
+      if (!t) continue;
+      const hasDownload = /\bdownload\b/i.test(attrs);
+      const cls = classifyHref(rawHref, baseUrl, { hasDownload });
+      navLinks.push({ text: t, rawHref, href: cls.resolved || rawHref, hasDownload });
     }
   }
   const formCount = (s.match(/<form\b/gi) || []).length;
@@ -1561,15 +1756,19 @@ async function fallbackHttpInspect(url, query, opts = {}) {
     const headings = Array.isArray(res.headings) ? res.headings.filter((h) => h && !/^(?:theme\s+presets|toggle\s+menu|cookie\s+settings)$/i.test(String(h).trim())) : [];
     const extractedLinks = extractLinksFromRawHtml(rawHtml, finalUrl);
     const seoA11y = extractSeoA11yFromRawHtml(rawHtml);
-    const ctrls = extractControlsFromRawHtml(rawHtml);
+    const ctrls = extractControlsFromRawHtml(rawHtml, finalUrl);
     const injectionSignals = detectPromptInjection(excerpt);
     const screenshots = remoteShot ? [{ ...remoteShot, pageUrl: finalUrl, pageTitle: res.title || pageLabel || finalUrl }] : [];
     const htmlBytes = Buffer.byteLength(rawHtml || excerpt, 'utf8');
+    // NEVER mix HTTP fetch timing with browser rendering timing — keep rendering metrics honestly null!
     const performance = {
       measured: true,
-      ttfbMs: Math.min(fetchElapsedMs, Math.round(fetchElapsedMs * 0.45)),
+      measurementSource: 'http_fallback',
+      ttfbMs: null,
+      httpElapsedMs: fetchElapsedMs,
       domContentLoadedMs: null,
-      loadTimeMs: fetchElapsedMs,
+      domCompleteMs: null,
+      loadTimeMs: null,
       fcpMs: null,
       lcpMs: null,
       cls: null,
@@ -1666,14 +1865,32 @@ function runSafeFunctionalityChecks({ finalUrl = '', dom = {}, consoleErrors = [
   tests.push({
     name: 'Network resource requests',
     status: isHttpFallback ? 'Not tested' : (failedRequests.length === 0 ? 'Passed' : 'Failed'),
-    detail: isHttpFallback ? 'Sub-resource requests require a live browser.' : (failedRequests.length === 0 ? '0 HTTP ≥400 or failed requests.' : `${failedRequests.length} failed request(s) (e.g. HTTP ${failedRequests[0].status || 'NET'}).`),
+    detail: isHttpFallback
+      ? 'Sub-resource requests require a live browser.'
+      : (failedRequests.length === 0
+        ? '0 HTTP ≥400 or failed requests.'
+        : `${failedRequests.length} failed request(s): ${failedRequests.slice(0, 3).map((r) => `${r.url || 'resource'} (${r.status ? `HTTP ${r.status}` : r.reason || 'NET'})`).join('; ')}`),
   });
   const nav = Array.isArray(dom.navigation) ? dom.navigation : [];
-  const badNav = nav.filter((n) => !n.href || !/^https?:\/\//i.test(n.href)).length;
+  const navStats = { absolute_http: 0, external: 0, root_relative: 0, relative: 0, hash: 0, mailto: 0, tel: 0, download: 0, spa_action: 0, invalid: 0 };
+  const badNavDetails = [];
+  for (const n of nav) {
+    const cls = classifyHref(n.rawHref !== undefined && n.rawHref !== '' ? n.rawHref : n.href, finalUrl, { hasDownload: n.hasDownload });
+    navStats[cls.kind] = (navStats[cls.kind] || 0) + 1;
+    if (!cls.valid) badNavDetails.push(`"${String(n.text || '').slice(0, 24)}" -> ${String(n.rawHref || n.href || '(empty)').slice(0, 50)} (${cls.reason})`);
+  }
+  const typeBreakdown = Object.entries(navStats)
+    .filter(([k, v]) => v > 0 && k !== 'invalid')
+    .map(([k, v]) => `${v} ${k.replace(/_/g, '-')}`)
+    .join(', ');
   tests.push({
     name: 'Navigation links',
-    status: nav.length === 0 ? 'Not tested' : (badNav === 0 ? 'Passed' : 'Failed'),
-    detail: nav.length === 0 ? 'No <header>/<nav> links detected.' : `${nav.length} navigation link(s) (${badNav === 0 ? 'all valid HTTP/HTTPS targets' : `${badNav} invalid href(s)`}).`,
+    status: nav.length === 0 ? 'Not applicable' : (badNavDetails.length === 0 ? 'Passed' : 'Failed'),
+    detail: nav.length === 0
+      ? 'No <header>/<nav> links detected.'
+      : (badNavDetails.length === 0
+        ? `${nav.length} valid navigation link(s) (${typeBreakdown}).`
+        : `${badNavDetails.length} invalid href(s) of ${nav.length}: ${badNavDetails.slice(0, 2).join('; ')}`),
   });
   const forms = Array.isArray(dom.forms) ? dom.forms : [];
   if (forms.length) {
@@ -1764,8 +1981,11 @@ function buildOverallAudit(pages = [], additionalPages = []) {
     },
     performance: {
       measuredPages: perfPages.length,
+      measurementSource: perfPages.some((p) => p.performance.measurementSource === 'browser_cdp') ? 'browser_cdp' : (perfPages.length ? (perfPages[0].performance.measurementSource || 'http_fallback') : 'none'),
       ttfbMs: avg('ttfbMs'),
+      httpElapsedMs: avg('httpElapsedMs'),
       domContentLoadedMs: avg('domContentLoadedMs'),
+      domCompleteMs: avg('domCompleteMs'),
       loadTimeMs: avg('loadTimeMs'),
       fcpMs: avg('fcpMs'),
       lcpMs: avg('lcpMs'),
@@ -1825,22 +2045,85 @@ async function inspectWebsiteVisual(rawUrls, query = '', opts = {}) {
   }
 
   const cap = getCapabilityStatus();
-  const exec = detectBrowserExecutable();
+  const hasWs = typeof globalThis.WebSocket === 'function';
+  let exec = detectBrowserExecutable();
   const remoteWsUrl = /^wss?:\/\//i.test(String(process.env.BROWSERLESS_WS_URL || '').trim())
     ? String(process.env.BROWSERLESS_WS_URL).trim()
     : '';
-  const canUseBrowser = (exec.available || Boolean(remoteWsUrl)) && typeof globalThis.WebSocket === 'function' && !opts.forceHttpFallback;
+  let executionMode = 'http_fallback_degraded';
+  let browserArgs = null;
+  let browserLabel = '';
+  let browserError = null;
 
+  if (!opts.forceHttpFallback && hasWs) {
+    if (exec.available) {
+      executionMode = 'local_cdp';
+      browserLabel = exec.name;
+    } else if (process.platform === 'linux' && isServerlessChromiumInstalled()) {
+      onProgress({ stage: 'browser_launch', message: 'Initializing serverless Chromium…' });
+      const sc = await resolveServerlessChromium();
+      if (sc.available) {
+        exec = { available: true, path: sc.path, name: sc.name };
+        browserArgs = sc.args;
+        browserLabel = sc.name;
+        executionMode = 'serverless_chromium';
+      } else {
+        browserError = sc.error || 'Failed to initialize serverless Chromium';
+      }
+    } else if (remoteWsUrl) {
+      executionMode = 'remote_cdp';
+      browserLabel = 'Remote Chromium (CDP)';
+    } else {
+      browserError = 'No local Chrome/Edge binary or serverless Chromium available in this runtime';
+    }
+  } else if (opts.forceHttpFallback) {
+    browserError = 'HTTP/DOM fallback explicitly requested';
+  } else if (!hasWs) {
+    browserError = 'Native WebSocket unavailable in this Node.js runtime';
+  }
+
+  let canUseBrowser = executionMode !== 'http_fallback_degraded';
   const pages = [];
   const additionalPages = [];
   let browser = null;
 
+  async function launchBrowserWithRetry() {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const candidate = new CdpBrowser(
+        exec.available ? exec.path : '',
+        exec.available ? '' : remoteWsUrl,
+        { customArgs: browserArgs, launchTimeoutMs: executionMode === 'serverless_chromium' ? 20000 : 14000 }
+      );
+      try {
+        await candidate.launch();
+        return candidate;
+      } catch (err) {
+        lastErr = err;
+        try { await candidate.close(); } catch { /* ignore */ }
+        if (attempt === 1) {
+          onProgress({ stage: 'browser_retry', message: `Retrying ${browserLabel} launch after transient error…` });
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+    }
+    throw lastErr || new Error('Browser launch failed');
+  }
+
   try {
     if (canUseBrowser) {
-      const browserLabel = exec.available ? exec.name : 'Remote Chromium';
       onProgress({ stage: 'browser_launch', message: `Opening headless ${browserLabel} browser…` });
-      browser = new CdpBrowser(exec.path || '', exec.available ? '' : remoteWsUrl);
-      await browser.launch();
+      try {
+        browser = await launchBrowserWithRetry();
+      } catch (launchErr) {
+        browserError = String((launchErr && launchErr.message) || launchErr || 'Browser launch failed');
+        canUseBrowser = false;
+        executionMode = 'http_fallback_degraded';
+        onProgress({ stage: 'fallback_http', message: `Browser unavailable (${browserError.slice(0, 80)}); using explicit degraded HTTP/DOM mode…` });
+      }
+    }
+
+    if (canUseBrowser && browser) {
 
       for (const root of validatedRoots) {
         if (Date.now() - startTs > totalBudgetMs) break;
@@ -2118,10 +2401,15 @@ async function inspectWebsiteVisual(rawUrls, query = '', opts = {}) {
     screenshotsCaptured: pages.reduce((acc, p) => acc + (p.screenshots || []).length, 0),
   };
   const testConditions = {
-    browser: canUseBrowser ? exec.name : 'HTTP/DOM fallback (no browser)',
+    browser: canUseBrowser ? (browserLabel || exec.name || 'Chromium') : 'HTTP/DOM fallback (degraded mode — no browser)',
+    executionMode,
+    degradedMode: !canUseBrowser,
+    browserError: browserError || null,
+    measurementSource: overallAudit.performance?.measurementSource || 'none',
     desktopViewport: `${DESKTOP_VIEWPORT.width}x${DESKTOP_VIEWPORT.height}`,
     mobileViewport: captureMobile ? `${MOBILE_VIEWPORT.width}x${MOBILE_VIEWPORT.height}` : 'Not captured',
-    networkCondition: 'Unthrottled local broadband (no artificial throttling)',
+    networkCondition: 'Unthrottled broadband (no artificial throttling)',
+    testMode: 'Passive read-only (no form submissions or destructive actions)',
     sampleCount: pages.filter((p) => p.performance && p.performance.measured).length,
     robotsRespected: !opts.ignoreRobotsForTest,
     readOnlyPassive: true,
@@ -2150,8 +2438,12 @@ async function inspectWebsiteVisual(rawUrls, query = '', opts = {}) {
     ok: true,
     query,
     elapsedMs: Date.now() - startTs,
+    executionMode,
+    degradedMode: !canUseBrowser,
+    browserError: browserError || null,
     browserAvailable: canUseBrowser,
-    browserName: canUseBrowser ? exec.name : null,
+    browserName: canUseBrowser ? (browserLabel || exec.name || 'Chromium') : null,
+    measurementSource: overallAudit.performance?.measurementSource || 'none',
     visionAvailable: cap.visionAvailable,
     visualInspected: pages.some((p) => p.visualInspected),
     pagesCount: pages.length,
@@ -2185,12 +2477,14 @@ async function inspectWebsiteVisual(rawUrls, query = '', opts = {}) {
 
 module.exports = {
   detectBrowserExecutable,
+  isServerlessChromiumInstalled,
   getCapabilityStatus,
   validatePublicTargetUrl,
   isPrivateOrReservedIp,
   parseRobotsDisallowRules,
   isPathAllowedByRobots,
   prioritizeSubpages,
+  classifyHref,
   detectPromptInjection,
   sanitizeUntrustedText,
   inspectWebsiteVisual,

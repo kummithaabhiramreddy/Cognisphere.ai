@@ -272,8 +272,11 @@ async function run() {
         // Check real CDP performance metrics, honest functionality tests, full-page capture & discoverySummary
         assert.ok(res.overallAudit, 'Missing overallAudit');
         assert.ok(res.discoverySummary && res.discoverySummary.totalDiscovered >= res.pagesCount, 'Missing discoverySummary');
-        assert.ok(res.contentBlocks.some((b) => b.type === 'page_explanation' && b.screenshots.some((s) => s.kind === 'full_page')), 'Expected full_page screenshot');
+        assert.ok(res.contentBlocks.some((b) => b.type === 'page_explanation' && b.screenshots.some((s) => s.kind === 'viewport' || s.kind === 'full_page')), 'Expected desktop viewport/full_page screenshot');
+        assert.strictEqual(res.executionMode, 'local_cdp', 'Expected local_cdp executionMode');
+        assert.strictEqual(res.degradedMode, false, 'Expected degradedMode=false');
         assert.ok(res.overallAudit.performance.measuredPages >= 1, 'Expected measured performance metrics');
+        assert.strictEqual(res.overallAudit.performance.measurementSource, 'browser_cdp', 'Expected browser_cdp measurementSource');
         assert.strictEqual(res.overallAudit.performance.inpMs, null, 'INP must stay honestly null/unavailable');
         assert.ok(res.overallAudit.functionality.tests.length >= 3, 'Expected real functionality check rows');
         // Check structured HTML renders editorial 13-section Website Intelligence Report with full-width plates & plain sources
@@ -341,10 +344,26 @@ async function run() {
         const blk = malRes.contentBlocks.find((b) => b.type === 'page_explanation');
         assert.ok(blk.uncertainties.some((u) => /prompt-injection/i.test(u)));
       });
+      await test('12. classifyHref correctly classifies all valid & invalid navigation links', async () => {
+        const base = 'https://example.edu/portal/home';
+        assert.strictEqual(Inspector.classifyHref('https://example.edu/about', base).kind, 'absolute_http');
+        assert.strictEqual(Inspector.classifyHref('https://other.org/doc', base).kind, 'external');
+        assert.strictEqual(Inspector.classifyHref('/admissions', base).kind, 'root_relative');
+        assert.strictEqual(Inspector.classifyHref('departments/cse', base).kind, 'relative');
+        assert.strictEqual(Inspector.classifyHref('#section-2', base).kind, 'hash');
+        assert.strictEqual(Inspector.classifyHref('mailto:info@example.edu', base).valid, true);
+        assert.strictEqual(Inspector.classifyHref('tel:+919876543210', base).valid, true);
+        assert.strictEqual(Inspector.classifyHref('/brochure.pdf', base).kind, 'download');
+        assert.strictEqual(Inspector.classifyHref('javascript:void(0)', base).valid, true);
+        assert.strictEqual(Inspector.classifyHref('', base).valid, false);
+        assert.strictEqual(Inspector.classifyHref('data:text/html,hi', base).valid, false);
+        assert.strictEqual(Inspector.classifyHref('mailto:not-an-email', base).valid, false);
+      });
     } else {
       console.log('[SKIP] Local browser unavailable — skipped CDP real-browser tests 7–11.');
     }
   } finally {
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
     await new Promise((r) => server.close(r));
   }
 
