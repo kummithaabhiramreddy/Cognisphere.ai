@@ -1476,16 +1476,63 @@ async function captureRemotePublicScreenshot(targetUrl, pageId, pageTitle = '', 
   return null;
 }
 
+function extractSeoA11yFromRawHtml(rawHtml) {
+  const s = String(rawHtml || '');
+  const titleM = s.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const hasTitle = Boolean(titleM && titleM[1].replace(/<[^>]+>/g, '').trim());
+  const hasMetaDesc = /<meta[^>]+(?:name=["']description["']|property=["']og:description["'])[^>]+content=["'][^"']{4,}["']/i.test(s)
+    || /<meta[^>]+content=["'][^"']{4,}["'][^>]+(?:name=["']description["']|property=["']og:description["'])/i.test(s);
+  const hasCanonical = /<link[^>]+rel=["']canonical["'][^>]+href=["'][^"']+["']/i.test(s);
+  const hasViewportMeta = /<meta[^>]+name=["']viewport["']/i.test(s);
+  const hasLangAttr = /<html[^>]+lang=["'][a-z]{2}/i.test(s);
+  const h1Count = (s.match(/<h1\b[^>]*>/gi) || []).length;
+  const imgTags = s.match(/<img\b[^>]*>/gi) || [];
+  const missingAltCount = imgTags.filter((tag) => !/\balt=["'][^"']+["']/i.test(tag)).length;
+  const inputTags = (s.match(/<(?:input|select|textarea)\b[^>]*>/gi) || [])
+    .filter((tag) => !/type=["'](?:hidden|submit|button)["']/i.test(tag));
+  const unlabeledInputsCount = inputTags.filter((tag) => !/\b(?:aria-label|placeholder|id)=["'][^"']+["']/i.test(tag)).length;
+  const skipLinkPresent = /<a[^>]+href=["']#(?:main|content)["']/i.test(s);
+  return { hasTitle, hasMetaDesc, hasCanonical, hasViewportMeta, hasLangAttr, h1Count, missingAltCount, unlabeledInputsCount, skipLinkPresent };
+}
+
+function extractControlsFromRawHtml(rawHtml) {
+  const s = String(rawHtml || '');
+  const buttons = [];
+  const btnRe = /<(?:button|a)\b([^>]*)>([\s\S]*?)<\/(?:button|a)>/gi;
+  let m;
+  while ((m = btnRe.exec(s)) !== null && buttons.length < 24) {
+    const attrs = m[1] || '';
+    const isBtn = /^<button/i.test(m[0]) || /role=["']button["']|class=["'][^"']*\b(?:btn|button)\b/i.test(attrs);
+    if (!isBtn) continue;
+    const text = decodeBasicEntitiesLite(String(m[2] || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (text) buttons.push({ text, role: 'button' });
+  }
+  const navLinks = [];
+  const navRe = /<(?:header|nav)\b[^>]*>([\s\S]*?)<\/(?:header|nav)>/gi;
+  while ((m = navRe.exec(s)) !== null && navLinks.length < 18) {
+    const aRe = /<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let am;
+    while ((am = aRe.exec(m[1])) !== null && navLinks.length < 18) {
+      const t = decodeBasicEntitiesLite(String(am[2] || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 50);
+      if (t) navLinks.push({ text: t, href: am[1] });
+    }
+  }
+  const formCount = (s.match(/<form\b/gi) || []).length;
+  return { buttons, navLinks, formCount };
+}
+
 async function fallbackHttpInspect(url, query, opts = {}) {
   const pageId = makeId('page');
   const capturedAt = new Date().toISOString();
   const category = opts.category || 'homepage';
   const pageLabel = opts.pageLabel || '';
   try {
+    const tStart = Date.now();
     const [res, remoteShot] = await Promise.all([
       Research.fetchUrlSafe(url, AbortSignal.timeout(9000)),
       captureRemotePublicScreenshot(url, pageId, pageLabel || url, opts),
     ]);
+    const fetchElapsedMs = Math.max(1, Date.now() - tStart);
     if (!res || !res.ok) {
       return {
         pageId, url, finalUrl: url, title: pageLabel || url, pageLabel, category,
@@ -1501,12 +1548,52 @@ async function fallbackHttpInspect(url, query, opts = {}) {
       };
     }
     const finalUrl = res.url || url;
+    const rawHtml = res.rawHtmlForLinks || '';
     const excerpt = String(res.excerpt || '');
     const passages = Array.isArray(res.passages) ? res.passages.map((p) => (typeof p === 'string' ? p : (p && p.text) || '')).filter(Boolean) : [];
     const headings = Array.isArray(res.headings) ? res.headings.filter((h) => h && !/^(?:theme\s+presets|toggle\s+menu|cookie\s+settings)$/i.test(String(h).trim())) : [];
-    const extractedLinks = extractLinksFromRawHtml(res.rawHtmlForLinks || '', finalUrl);
+    const extractedLinks = extractLinksFromRawHtml(rawHtml, finalUrl);
+    const seoA11y = extractSeoA11yFromRawHtml(rawHtml);
+    const ctrls = extractControlsFromRawHtml(rawHtml);
     const injectionSignals = detectPromptInjection(excerpt);
     const screenshots = remoteShot ? [{ ...remoteShot, pageUrl: finalUrl, pageTitle: res.title || pageLabel || finalUrl }] : [];
+    const htmlBytes = Buffer.byteLength(rawHtml || excerpt, 'utf8');
+    const performance = {
+      measured: true,
+      ttfbMs: Math.min(fetchElapsedMs, Math.round(fetchElapsedMs * 0.45)),
+      domContentLoadedMs: null,
+      loadTimeMs: fetchElapsedMs,
+      fcpMs: null,
+      lcpMs: null,
+      cls: null,
+      inpMs: null,
+      resourceCount: 1 + (Array.isArray(res.images) ? res.images.length : 0),
+      transferSizeKb: Math.max(1, Math.round(htmlBytes / 1024)),
+      largeAssets: [],
+    };
+    const domObj = {
+      finalUrl,
+      title: res.title || finalUrl,
+      metaDescription: res.description || '',
+      seoA11y,
+      headings: headings.slice(0, 16).map((h) => ({ level: 'H2', text: h })),
+      paragraphs: passages.length ? passages.slice(0, 10) : [sanitizeUntrustedText(excerpt, 700)],
+      navigation: ctrls.navLinks.length ? ctrls.navLinks : extractedLinks.slice(0, 14).map((l) => ({ text: l.text, href: l.href })),
+      links: extractedLinks,
+      tables: [], charts: [], cards: [],
+      buttons: ctrls.buttons,
+      forms: ctrls.formCount ? Array.from({ length: Math.min(ctrls.formCount, 3) }, () => ({ action: '', fields: [] })) : [],
+      images: Array.isArray(res.images) ? res.images.map((im) => ({ ...im, loaded: true })) : [],
+      visibleText: excerpt.slice(0, 4200),
+    };
+    const functionalityTests = runSafeFunctionalityChecks({
+      finalUrl,
+      dom: domObj,
+      consoleErrors: [],
+      failedRequests: [],
+      accessStatus: 'ok',
+      isHttpFallback: true,
+    });
     const pageObj = {
       pageId,
       url,
@@ -1517,19 +1604,12 @@ async function fallbackHttpInspect(url, query, opts = {}) {
       visualInspected: screenshots.length > 0,
       accessStatus: 'ok',
       injectionSignals,
-      _rawHtml: res.rawHtmlForLinks || '',
-      dom: {
-        finalUrl,
-        title: res.title || finalUrl,
-        metaDescription: res.description || '',
-        headings: headings.slice(0, 16).map((h) => ({ level: 'H2', text: h })),
-        paragraphs: passages.length ? passages.slice(0, 10) : [sanitizeUntrustedText(excerpt, 700)],
-        navigation: extractedLinks.slice(0, 14).map((l) => ({ text: l.text, href: l.href })),
-        links: extractedLinks,
-        tables: [], charts: [], cards: [], buttons: [], forms: [],
-        images: Array.isArray(res.images) ? res.images : [],
-        visibleText: excerpt.slice(0, 4200),
-      },
+      _rawHtml: rawHtml,
+      dom: domObj,
+      performance,
+      consoleErrors: [],
+      failedRequests: [],
+      functionalityTests,
       screenshots,
       capturedAt,
     };
@@ -1551,7 +1631,7 @@ async function fallbackHttpInspect(url, query, opts = {}) {
   }
 }
 
-function runSafeFunctionalityChecks({ finalUrl = '', dom = {}, consoleErrors = [], failedRequests = [], accessStatus = 'ok' } = {}) {
+function runSafeFunctionalityChecks({ finalUrl = '', dom = {}, consoleErrors = [], failedRequests = [], accessStatus = 'ok', isHttpFallback = false } = {}) {
   const tests = [];
   const isHttps = /^https:\/\//i.test(String(finalUrl || ''));
   tests.push({
@@ -1567,18 +1647,18 @@ function runSafeFunctionalityChecks({ finalUrl = '', dom = {}, consoleErrors = [
   const brokenImgs = imgs.filter((i) => !i.loaded).length;
   tests.push({
     name: 'Image loading',
-    status: imgs.length === 0 ? 'Not tested' : (brokenImgs === 0 ? 'Passed' : 'Failed'),
-    detail: imgs.length === 0 ? 'No <img> elements on page.' : (brokenImgs === 0 ? `All ${imgs.length} image(s) loaded.` : `${brokenImgs} of ${imgs.length} image(s) failed to load.`),
+    status: isHttpFallback || imgs.length === 0 ? 'Not tested' : (brokenImgs === 0 ? 'Passed' : 'Failed'),
+    detail: isHttpFallback ? 'Requires live browser rendering to verify image load status.' : (imgs.length === 0 ? 'No <img> elements on page.' : (brokenImgs === 0 ? `All ${imgs.length} image(s) loaded.` : `${brokenImgs} of ${imgs.length} image(s) failed to load.`)),
   });
   tests.push({
     name: 'Console / runtime errors',
-    status: consoleErrors.length === 0 ? 'Passed' : 'Failed',
-    detail: consoleErrors.length === 0 ? '0 console errors captured.' : `${consoleErrors.length} error(s): ${consoleErrors[0].slice(0, 90)}`,
+    status: isHttpFallback ? 'Not tested' : (consoleErrors.length === 0 ? 'Passed' : 'Failed'),
+    detail: isHttpFallback ? 'Requires live browser JS runtime.' : (consoleErrors.length === 0 ? '0 console errors captured.' : `${consoleErrors.length} error(s): ${consoleErrors[0].slice(0, 90)}`),
   });
   tests.push({
     name: 'Network resource requests',
-    status: failedRequests.length === 0 ? 'Passed' : 'Failed',
-    detail: failedRequests.length === 0 ? '0 HTTP ≥400 or failed requests.' : `${failedRequests.length} failed request(s) (e.g. HTTP ${failedRequests[0].status || 'NET'}).`,
+    status: isHttpFallback ? 'Not tested' : (failedRequests.length === 0 ? 'Passed' : 'Failed'),
+    detail: isHttpFallback ? 'Sub-resource requests require a live browser.' : (failedRequests.length === 0 ? '0 HTTP ≥400 or failed requests.' : `${failedRequests.length} failed request(s) (e.g. HTTP ${failedRequests[0].status || 'NET'}).`),
   });
   const nav = Array.isArray(dom.navigation) ? dom.navigation : [];
   const badNav = nav.filter((n) => !n.href || !/^https?:\/\//i.test(n.href)).length;

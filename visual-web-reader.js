@@ -707,11 +707,17 @@
               }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
               new Promise((rs) => setTimeout(() => rs(null), 4500)),
             ]);
+            const stopRel = new Set(['help','home','page','site','website','official','portal','app','web','platform','online','the','and','for','with','from']);
+            const nameTokens = repName.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((t) => t.length >= 3 && !stopRel.has(t));
             const extras = ((relRes && Array.isArray(relRes.results)) ? relRes.results : []).filter((it) => {
               if (!it || !safeHttpUrl(it.url)) return false;
               let h = '';
               try { h = new URL(it.url).hostname.replace(/^www\./, '').toLowerCase(); } catch { return false; }
-              return h && !inspectedHosts.has(h) && !/youtube\.com|facebook\.com|instagram\.com/i.test(h);
+              if (!h || inspectedHosts.has(h) || /youtube\.com|facebook\.com|instagram\.com/i.test(h)) return false;
+              if (nameTokens.length < 2) return false;
+              const hay = `${it.title || ''} ${h}`.toLowerCase();
+              const matchedCount = nameTokens.filter((tk) => hay.includes(tk)).length;
+              return matchedCount >= 2;
             }).slice(0, 3);
             const relHtml = renderRelatedOnlineHtml(extras);
             const sourcesEl = containerEl.querySelector('.wir-sources');
