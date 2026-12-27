@@ -1260,8 +1260,9 @@ async function analyzePageWithGeminiVision(page, userQuery, opts = {}) {
     };
   };
 
-  if (!apiKey || opts.skipVision || !page.screenshots.length) {
-    return buildDomOnlyExplanation(!apiKey ? 'GEMINI_API_KEY not configured' : (opts.skipVision ? 'Vision skipped by request' : 'No screenshots available'));
+  const hasTextContent = Boolean(String(dom.visibleText || dom.metaDescription || '').trim().length >= 30);
+  if (!apiKey || opts.skipVision || (!page.screenshots.length && !hasTextContent)) {
+    return buildDomOnlyExplanation(!apiKey ? 'GEMINI_API_KEY not configured' : (opts.skipVision ? 'Vision skipped by request' : 'No content available'));
   }
 
   const parts = [
@@ -1372,6 +1373,27 @@ async function analyzePageWithGeminiVision(page, userQuery, opts = {}) {
   }
 }
 
+const remoteShotCache = new Map(); // url -> { ts, buf, mimeType, provider }
+const REMOTE_SHOT_TTL_MS = 30 * 60 * 1000;
+
+function extractLinksFromRawHtml(rawHtml, baseUrl) {
+  const out = [];
+  const seen = new Set();
+  const re = /<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(String(rawHtml || ''))) !== null && out.length < 80) {
+    const rawHref = decodeBasicEntitiesLite(m[1]).trim();
+    if (!rawHref || /^(?:mailto:|tel:|javascript:)/i.test(rawHref)) continue;
+    let abs = '';
+    try { abs = new URL(rawHref, baseUrl).toString(); } catch { continue; }
+    if (!/^https?:\/\//i.test(abs) || seen.has(abs)) continue;
+    seen.add(abs);
+    const text = decodeBasicEntitiesLite(String(m[2] || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 70);
+    out.push({ href: abs, text, inNav: false });
+  }
+  return out;
+}
+
 async function captureRemotePublicScreenshot(targetUrl, pageId, pageTitle = '', opts = {}) {
   if (opts.allowLocalTest || opts.skipRemoteScreenshots) return null;
   if (!/^https:\/\//i.test(String(targetUrl || ''))) return null;
@@ -1379,23 +1401,40 @@ async function captureRemotePublicScreenshot(targetUrl, pageId, pageTitle = '', 
   if (!safeCheck || !safeCheck.ok) return null;
 
   const MAX_BYTES = 950 * 1024;
-  const toShotObj = (buf, mimeType, providerName) => ({
-    screenshotId: makeId('ss'),
-    pageId,
-    pageUrl: targetUrl,
-    pageTitle: pageTitle || targetUrl,
-    capturedAt: new Date().toISOString(),
-    section: 'Screen View (1280×800)',
-    kind: 'viewport',
-    isPartial: false,
-    viewport: '1280x800',
-    width: 1280,
-    height: 800,
-    mimeType,
-    sizeBytes: buf.length,
-    provider: providerName,
-    dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
-  });
+  const toShotObj = (buf, mimeType, providerName) => {
+    const b64 = buf.toString('base64');
+    return {
+      screenshotId: makeId('ss'),
+      pageId,
+      pageUrl: targetUrl,
+      pageTitle: pageTitle || targetUrl,
+      capturedAt: new Date().toISOString(),
+      section: 'Screen View (1280×800)',
+      kind: 'viewport',
+      isPartial: false,
+      viewport: '1280x800',
+      width: 1280,
+      height: 800,
+      mimeType,
+      sizeBytes: buf.length,
+      provider: providerName,
+      dataUrl: `data:${mimeType};base64,${b64}`,
+      _base64: b64,
+    };
+  };
+
+  const cached = remoteShotCache.get(targetUrl);
+  if (cached && Date.now() - cached.ts < REMOTE_SHOT_TTL_MS && cached.buf) {
+    return toShotObj(cached.buf, cached.mimeType, cached.provider);
+  }
+  const cacheAndReturn = (buf, mimeType, providerName) => {
+    if (remoteShotCache.size >= 40) {
+      const oldest = remoteShotCache.keys().next().value;
+      if (oldest) remoteShotCache.delete(oldest);
+    }
+    remoteShotCache.set(targetUrl, { ts: Date.now(), buf, mimeType, provider: providerName });
+    return toShotObj(buf, mimeType, providerName);
+  };
 
   // 1. Primary: Microlink free public Chromium screenshot API (zero key, real 1280×800 JPEG)
   try {
@@ -1411,7 +1450,7 @@ async function captureRemotePublicScreenshot(targetUrl, pageId, pageTitle = '', 
           if (/^image\/(?:jpeg|jpg|png|webp)$/.test(ct)) {
             const buf = Buffer.from(await imgRes.arrayBuffer());
             if (buf.length >= 4096 && buf.length <= MAX_BYTES) {
-              return toShotObj(buf, ct === 'image/jpg' ? 'image/jpeg' : ct, 'microlink');
+              return cacheAndReturn(buf, ct === 'image/jpg' ? 'image/jpeg' : ct, 'microlink');
             }
           }
         }
@@ -1428,7 +1467,7 @@ async function captureRemotePublicScreenshot(targetUrl, pageId, pageTitle = '', 
       if (/^image\/(?:jpeg|jpg|png)$/.test(ct)) {
         const buf = Buffer.from(await r.arrayBuffer());
         if (buf.length >= 30000 && buf.length <= MAX_BYTES) {
-          return toShotObj(buf, ct === 'image/jpg' ? 'image/jpeg' : ct, 'mshots');
+          return cacheAndReturn(buf, ct === 'image/jpg' ? 'image/jpeg' : ct, 'mshots');
         }
       }
     }
@@ -1451,7 +1490,7 @@ async function fallbackHttpInspect(url, query, opts = {}) {
       return {
         pageId, url, finalUrl: url, title: pageLabel || url, pageLabel, category,
         visualInspected: Boolean(remoteShot), accessStatus: 'error', error: (res && res.error) || 'Could not fetch page',
-        screenshots: remoteShot ? [remoteShot] : [], dom: null, capturedAt,
+        screenshots: remoteShot ? [{ ...remoteShot, _base64: undefined }] : [], dom: null, capturedAt,
         explanation: {
           blockId: makeId('exp'),
           summary: `Unable to access ${url}: ${(res && res.error) || 'network or HTTP error'}.`,
@@ -1465,15 +1504,10 @@ async function fallbackHttpInspect(url, query, opts = {}) {
     const excerpt = String(res.excerpt || '');
     const passages = Array.isArray(res.passages) ? res.passages.map((p) => (typeof p === 'string' ? p : (p && p.text) || '')).filter(Boolean) : [];
     const headings = Array.isArray(res.headings) ? res.headings.filter((h) => h && !/^(?:theme\s+presets|toggle\s+menu|cookie\s+settings)$/i.test(String(h).trim())) : [];
+    const extractedLinks = extractLinksFromRawHtml(res.rawHtmlForLinks || '', finalUrl);
     const injectionSignals = detectPromptInjection(excerpt);
-    const cleanSummary = res.description
-      || passages[0]
-      || sanitizeUntrustedText(excerpt, 420)
-      || `Fetched content of "${res.title || finalUrl}".`;
-    const visibleSections = passages.slice(0, 4).map((p) => sanitizeUntrustedText(p, 220)).filter((p) => p && p !== cleanSummary);
-    const domFacts = Array.from(new Set(headings.slice(0, 6).map((h) => sanitizeUntrustedText(h, 120)).filter(Boolean)));
     const screenshots = remoteShot ? [{ ...remoteShot, pageUrl: finalUrl, pageTitle: res.title || pageLabel || finalUrl }] : [];
-    return {
+    const pageObj = {
       pageId,
       url,
       finalUrl,
@@ -1488,31 +1522,21 @@ async function fallbackHttpInspect(url, query, opts = {}) {
         finalUrl,
         title: res.title || finalUrl,
         metaDescription: res.description || '',
-        headings: headings.slice(0, 12).map((h) => ({ level: 'H2', text: h })),
-        paragraphs: passages.length ? passages.slice(0, 6) : [sanitizeUntrustedText(excerpt, 600)],
-        navigation: [], links: [], tables: [], charts: [], cards: [], buttons: [], forms: [], images: Array.isArray(res.images) ? res.images : [],
-        visibleText: excerpt.slice(0, 3000),
+        headings: headings.slice(0, 16).map((h) => ({ level: 'H2', text: h })),
+        paragraphs: passages.length ? passages.slice(0, 10) : [sanitizeUntrustedText(excerpt, 700)],
+        navigation: extractedLinks.slice(0, 14).map((l) => ({ text: l.text, href: l.href })),
+        links: extractedLinks,
+        tables: [], charts: [], cards: [], buttons: [], forms: [],
+        images: Array.isArray(res.images) ? res.images : [],
+        visibleText: excerpt.slice(0, 4200),
       },
       screenshots,
       capturedAt,
-      explanation: {
-        blockId: makeId('exp'),
-        summary: cleanSummary,
-        visibleSections,
-        visibleEvidence: screenshots.length
-          ? [`Real 1280×800 screenshot captured via ${screenshots[0].provider}.`]
-          : ['HTTP/DOM reading mode active (no browser screenshot captured in this environment).'],
-        domFacts,
-        importantFeatures: [],
-        howItConnects: category === 'homepage' ? 'Homepage retrieved cleanly via safe HTTP read.' : `Linked subpage (${category}) read via safe HTTP.`,
-        uncertainties: [
-          ...(screenshots.length ? [] : ['Visual screenshot requires a browser renderer.']),
-          ...(injectionSignals.length ? ['Page contains text resembling prompt-injection instructions; ignored safely.'] : []),
-        ],
-        visionUsed: false,
-        visionModel: null,
-      },
     };
+    // Run the EXACT SAME Gemini Vision / structured analysis as local Chrome for full content parity on Vercel!
+    pageObj.explanation = await analyzePageWithGeminiVision(pageObj, query, opts);
+    pageObj.screenshots.forEach((s) => { delete s._base64; });
+    return pageObj;
   } catch (err) {
     return {
       pageId, url, finalUrl: url, title: pageLabel || url, pageLabel, category,
@@ -1799,13 +1823,14 @@ async function inspectWebsiteVisual(rawUrls, query = '', opts = {}) {
         const rawHtml = homeFb._rawHtml || '';
         delete homeFb._rawHtml;
         pages.push(homeFb);
-        // Also discover and read up to 2 relevant same-origin subpages IN PARALLEL (with real screenshots!) on Vercel
-        if (!isCompare && maxDepth >= 1 && homeFb.accessStatus === 'ok' && rawHtml && typeof Research.extractInternalLinks === 'function' && pages.length < maxPages) {
-          const subLinks = Research.extractInternalLinks(rawHtml, homeFb.finalUrl || root.url, []).slice(0, Math.min(2, maxPages - pages.length));
+        // Also discover and read up to 2 most important same-origin subpages IN PARALLEL (with real screenshots + Gemini Vision!)
+        if (!isCompare && maxDepth >= 1 && homeFb.accessStatus === 'ok' && homeFb.dom && Array.isArray(homeFb.dom.links) && pages.length < maxPages) {
+          const allFbLinks = prioritizeSubpages(homeFb.finalUrl || root.url, homeFb.dom.links, query, Math.min(2, maxPages - pages.length), []);
+          const subLinks = allFbLinks.length ? allFbLinks : (rawHtml && typeof Research.extractInternalLinks === 'function' ? Research.extractInternalLinks(rawHtml, homeFb.finalUrl || root.url, []).slice(0, Math.min(2, maxPages - pages.length)) : []);
           if (subLinks.length && Date.now() - startTs <= totalBudgetMs) {
-            onProgress({ stage: 'opening_subpage', message: `Reading ${subLinks.length} more page${subLinks.length === 1 ? '' : 's'} & capturing screenshots…` });
+            onProgress({ stage: 'opening_subpage', message: `Analyzing ${subLinks.length} more page${subLinks.length === 1 ? '' : 's'} with screenshots…` });
             const settledSubs = await Promise.allSettled(
-              subLinks.map((sl) => fallbackHttpInspect(sl.url, query, { ...opts, category: 'subpage', pageLabel: sl.label }))
+              subLinks.map((sl) => fallbackHttpInspect(sl.url, query, { ...opts, category: sl.category || 'subpage', pageLabel: sl.label }))
             );
             for (const s of settledSubs) {
               if (s.status !== 'fulfilled' || !s.value) continue;
