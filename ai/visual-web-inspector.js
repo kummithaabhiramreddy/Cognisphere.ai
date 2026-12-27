@@ -1375,11 +1375,13 @@ async function analyzePageWithGeminiVision(page, userQuery, opts = {}) {
 async function fallbackHttpInspect(url, query, opts = {}) {
   const pageId = makeId('page');
   const capturedAt = new Date().toISOString();
+  const category = opts.category || 'homepage';
+  const pageLabel = opts.pageLabel || '';
   try {
-    const res = await Research.fetchUrlSafe(url, { timeoutMs: 8500 });
-    if (!res || !res.ok || !res.html) {
+    const res = await Research.fetchUrlSafe(url, AbortSignal.timeout(9000));
+    if (!res || !res.ok) {
       return {
-        pageId, url, finalUrl: url, title: url, category: 'homepage',
+        pageId, url, finalUrl: url, title: pageLabel || url, pageLabel, category,
         visualInspected: false, accessStatus: 'error', error: (res && res.error) || 'Could not fetch page',
         screenshots: [], dom: null, capturedAt,
         explanation: {
@@ -1391,36 +1393,49 @@ async function fallbackHttpInspect(url, query, opts = {}) {
         },
       };
     }
-    const fields = Research.extractSafePageFields(res.html, res.finalUrl || url);
-    const injectionSignals = detectPromptInjection(fields.text || '');
+    const finalUrl = res.url || url;
+    const excerpt = String(res.excerpt || '');
+    const passages = Array.isArray(res.passages) ? res.passages.map((p) => (typeof p === 'string' ? p : (p && p.text) || '')).filter(Boolean) : [];
+    const headings = Array.isArray(res.headings) ? res.headings.filter(Boolean) : [];
+    const injectionSignals = detectPromptInjection(excerpt);
+    const cleanSummary = res.description
+      || passages[0]
+      || sanitizeUntrustedText(excerpt, 420)
+      || `Fetched content of "${res.title || finalUrl}".`;
+    const visibleSections = passages.slice(0, 4).map((p) => sanitizeUntrustedText(p, 220)).filter((p) => p && p !== cleanSummary);
+    const domFacts = headings.slice(0, 6).map((h) => sanitizeUntrustedText(h, 120)).filter(Boolean);
     return {
       pageId,
       url,
-      finalUrl: res.finalUrl || url,
-      title: fields.title || url,
-      category: 'homepage',
+      finalUrl,
+      title: res.title || pageLabel || finalUrl,
+      pageLabel: pageLabel || res.title || finalUrl,
+      category,
       visualInspected: false,
       accessStatus: 'ok',
       injectionSignals,
+      _rawHtml: res.rawHtmlForLinks || '',
       dom: {
-        finalUrl: res.finalUrl || url,
-        title: fields.title || url,
-        metaDescription: fields.description || '',
-        headings: (fields.headings || []).slice(0, 12).map((h) => ({ level: 'H2', text: h })),
-        paragraphs: [sanitizeUntrustedText(fields.text || '', 600)],
-        navigation: [], links: [], tables: [], charts: [], cards: [], buttons: [], forms: [], images: [],
+        finalUrl,
+        title: res.title || finalUrl,
+        metaDescription: res.description || '',
+        headings: headings.slice(0, 12).map((h) => ({ level: 'H2', text: h })),
+        paragraphs: passages.length ? passages.slice(0, 6) : [sanitizeUntrustedText(excerpt, 600)],
+        navigation: [], links: [], tables: [], charts: [], cards: [], buttons: [], forms: [], images: Array.isArray(res.images) ? res.images : [],
+        visibleText: excerpt.slice(0, 3000),
       },
       screenshots: [],
       capturedAt,
       explanation: {
         blockId: makeId('exp'),
-        summary: fields.description || sanitizeUntrustedText(fields.text || '', 400) || `Fetched text of "${fields.title || url}".`,
-        visibleEvidence: ['Fallback HTTP/DOM mode active (no browser binary available in this environment). No screenshot was captured.'],
-        domFacts: (fields.headings || []).slice(0, 6),
+        summary: cleanSummary,
+        visibleSections,
+        visibleEvidence: ['HTTP/DOM reading mode active (no browser screenshot captured in this environment).'],
+        domFacts,
         importantFeatures: [],
-        howItConnects: 'Homepage retrieved via safe HTTP fetch (visual layout not rendered).',
+        howItConnects: category === 'homepage' ? 'Homepage retrieved cleanly via safe HTTP read.' : `Linked subpage (${category}) read via safe HTTP.`,
         uncertainties: [
-          'JavaScript-rendered content, visual layout, charts, and CSS styling were NOT inspected.',
+          'Visual screenshot and JS-only interactions require a local headless browser.',
           ...(injectionSignals.length ? ['Page contains text resembling prompt-injection instructions; ignored safely.'] : []),
         ],
         visionUsed: false,
@@ -1429,7 +1444,7 @@ async function fallbackHttpInspect(url, query, opts = {}) {
     };
   } catch (err) {
     return {
-      pageId, url, finalUrl: url, title: url, category: 'homepage',
+      pageId, url, finalUrl: url, title: pageLabel || url, pageLabel, category,
       visualInspected: false, accessStatus: 'error', error: err.message,
       screenshots: [], dom: null, capturedAt,
       explanation: {
@@ -1707,9 +1722,23 @@ async function inspectWebsiteVisual(rawUrls, query = '', opts = {}) {
         }
       }
     } else {
-      onProgress({ stage: 'fallback_http', message: 'Browser automation unavailable here — using safe HTTP/DOM extraction (no screenshots)…' });
+      onProgress({ stage: 'fallback_http', message: 'Reading website content via safe HTTP mode…' });
       for (const root of validatedRoots) {
-        pages.push(await fallbackHttpInspect(root.url, query, opts));
+        const homeFb = await fallbackHttpInspect(root.url, query, { ...opts, category: 'homepage' });
+        const rawHtml = homeFb._rawHtml || '';
+        delete homeFb._rawHtml;
+        pages.push(homeFb);
+        // Also discover and read up to 2 relevant same-origin subpages on Vercel serverless!
+        if (!isCompare && maxDepth >= 1 && homeFb.accessStatus === 'ok' && rawHtml && typeof Research.extractInternalLinks === 'function' && pages.length < maxPages) {
+          const subLinks = Research.extractInternalLinks(rawHtml, homeFb.finalUrl || root.url, []).slice(0, Math.min(2, maxPages - pages.length));
+          for (const sl of subLinks) {
+            if (Date.now() - startTs > totalBudgetMs) break;
+            onProgress({ stage: 'opening_subpage', message: `Reading ${sl.label || sl.url}…`, pageUrl: sl.url });
+            const subFb = await fallbackHttpInspect(sl.url, query, { ...opts, category: 'subpage', pageLabel: sl.label });
+            delete subFb._rawHtml;
+            if (subFb.accessStatus === 'ok') pages.push(subFb);
+          }
+        }
       }
     }
   } finally {

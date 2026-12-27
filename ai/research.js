@@ -347,7 +347,8 @@ async function fetchUrlSafe(urlStr, parentSignal = null, fetchFn = fetch) {
     return { ok: false, url: urlStr, error: 'blocked_unsafe_or_private_url' };
   }
   try {
-    const sig = parentSignal ? AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT), parentSignal]) : AbortSignal.timeout(PAGE_TIMEOUT);
+    const validParentSig = (typeof AbortSignal !== 'undefined' && parentSignal instanceof AbortSignal) ? parentSignal : null;
+    const sig = validParentSig ? AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT), validParentSig]) : AbortSignal.timeout(PAGE_TIMEOUT);
     const r = await fetchFn(urlStr, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; CogniSphereAI-Research/1.0)',
